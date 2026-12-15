@@ -251,26 +251,62 @@ export async function onRequestGet({ env }) {
 }
 
 export async function onRequestPost({ request, env }) {
+  let stage = 'admin_check';
+  let productHost = '';
   try {
     await verifyAdmin(request, env);
+
+    stage = 'read_request';
     const body = await request.json().catch(() => ({}));
     const rawUrl = String(body.url || '').trim();
-    if (!rawUrl) return json(400, { ok: false, error: 'Wklej link do produktu.' });
+    if (!rawUrl) return json(400, { ok: false, stage, error: 'Wklej link do produktu.' });
+
+    stage = 'validate_url';
     const url = safeProductUrl(rawUrl);
-    const { html, finalUrl } = await fetchProductPage(url);
-    const product = await askOpenAI({ html, url: finalUrl, env });
+    productHost = url.hostname;
+
+    stage = 'download_store_page';
+    let page;
+    try {
+      page = await fetchProductPage(url);
+    } catch (cause) {
+      const message = cause?.message || 'Nie udało się pobrać strony sklepu.';
+      throw Object.assign(new Error(message), { status: 502, stage });
+    }
+
+    stage = 'openai_analysis';
+    let product;
+    try {
+      product = await askOpenAI({ html: page.html, url: page.finalUrl, env });
+    } catch (cause) {
+      const status = cause?.status || 502;
+      throw Object.assign(new Error(cause?.message || 'Nie udało się uzyskać odpowiedzi OpenAI.'), { status, stage });
+    }
+
     return json(200, {
       ok: true,
       ...product,
-      link: finalUrl,
+      link: page.finalUrl,
       price_source: `AI — analiza strony produktu (${product.confidence} pewność)`,
       evidence: product.evidence
     });
   } catch (error) {
-    return json(error.status || 500, {
+    const status = error?.status || (stage === 'admin_check' ? 502 : 500);
+    const safeMessage = error?.message || 'Nie udało się rozpoznać produktu.';
+    // Log only the stage, hostname and safe message; never log API keys or auth tokens.
+    console.error('[Foresteria product lookup]', {
+      stage: error?.stage || stage,
+      host: productHost || null,
+      status,
+      message: safeMessage
+    });
+    return json(status, {
       ok: false,
-      error: error?.message || 'Nie udało się rozpoznać produktu.',
-      code: error?.status === 401 ? 'LOGIN_REQUIRED' : error?.status === 403 ? 'NOT_ADMIN' : 'PRODUCT_LOOKUP_FAILED'
+      stage: error?.stage || stage,
+      error: safeMessage,
+      code: status === 401 ? 'LOGIN_REQUIRED'
+        : status === 403 ? 'NOT_ADMIN'
+        : (error?.stage || stage).toUpperCase()
     });
   }
 }
