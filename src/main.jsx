@@ -6,7 +6,7 @@ import {
   Plus, Check, Trash2, ExternalLink, Menu, X, Leaf, ArrowUpRight, RefreshCw,
   Search, Pencil, CheckCircle2, AlertTriangle, CircleHelp, Settings, PackageCheck,
   SlidersHorizontal, ChevronDown, Copy, Mail, DoorOpen, Sofa, Bath, PlugZap,
-  Refrigerator, CalendarDays, MapPin, RotateCcw, Save
+  Refrigerator, CalendarDays, MapPin, RotateCcw, Save, Sparkles
 } from 'lucide-react';
 import seed from './data.json';
 import roomEmptyImage from './assets/foresteria-room-empty.png';
@@ -112,6 +112,7 @@ function App() {
   const [inventoryEditor, setInventoryEditor] = useState(null);
   const [settingsEditor, setSettingsEditor] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [productLookupBusy, setProductLookupBusy] = useState(false);
   const [galleryPhotos, setGalleryPhotos] = useState([]);
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryUploading, setGalleryUploading] = useState(false);
@@ -418,6 +419,47 @@ function App() {
     setPurchaseEditor(null); notify('success', 'Zapisano pozycję zakupową.');
   }
 
+  async function lookupProduct(item) {
+    if (!admin || !session?.access_token) {
+      notify('error', 'Zaloguj się jako administrator, aby użyć rozpoznawania produktów.');
+      return;
+    }
+    const link = String(item?.link || '').trim();
+    if (!link) {
+      notify('warning', 'Najpierw wklej link do produktu.');
+      return;
+    }
+    setProductLookupBusy(true);
+    try {
+      const response = await fetch('/api/product-lookup', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ url: link })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || `Nie udało się rozpoznać produktu (HTTP ${response.status}).`);
+      }
+      setPurchaseEditor(current => current ? {
+        ...current,
+        name: result.name || current.name,
+        vendor: result.vendor || current.vendor,
+        unit_price: Number.isFinite(Number(result.unit_price)) ? Number(result.unit_price) : current.unit_price,
+        price_source: result.price_source || 'AI — odczyt strony produktu',
+        link: result.link || current.link
+      } : current);
+      const priceText = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN' }).format(result.unit_price);
+      notify('success', `AI rozpoznało: ${result.name || 'produkt'} · ${priceText}. Sprawdź dane i kliknij „Zapisz pozycję”.`);
+    } catch (error) {
+      notify('error', error?.message || 'Nie udało się odczytać produktu.');
+    } finally {
+      setProductLookupBusy(false);
+    }
+  }
+
   async function deletePurchase(item) {
     if (!admin || !supabase || isLocalId(item.id)) return;
     if (!window.confirm(`Usunąć pozycję „${item.name}”?`)) return;
@@ -575,7 +617,7 @@ function App() {
       {!supabase && <div className="login-feedback bad">Brak połączenia z Supabase. Sprawdź zmienne środowiskowe w Netlify.</div>}
     </form></div>}
 
-    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving}/>}
+    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy}/> }
     {inventoryEditor && <InventoryModal item={inventoryEditor} setItem={setInventoryEditor} onSubmit={saveInventory} onClose={() => setInventoryEditor(null)} busy={saving}/>}
     {settingsEditor && <SettingsModal settings={settings} setSettings={setSettings} onSubmit={saveSettings} onClose={() => setSettingsEditor(false)} busy={saving}/>}
   </div>;
@@ -765,11 +807,13 @@ function Inspirations({ admin, photos, loading, uploading, error, onUpload, onDe
   </div>;
 }
 
-function PurchaseModal({ item, setItem, onSubmit, onClose, busy }) {
+function PurchaseModal({ item, setItem, onSubmit, onClose, busy, onLookup, lookupBusy }) {
   const field = (label, key, type = 'text') => <label>{label}<input type={type} value={item[key] ?? ''} step={type === 'number' ? '0.01' : undefined} onChange={e => setItem({ ...item, [key]: type === 'number' ? Number(e.target.value) : e.target.value })}/></label>;
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" onSubmit={onSubmit} onClick={e => e.stopPropagation()}><button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">ZAKUPY / EDYCJA</div><h2>{item.id ? 'Edytuj pozycję' : 'Dodaj pozycję'}</h2>{field('Nazwa produktu','name')}
     <div className="form-two">{field('Kategoria','category')}{field('Pomieszczenie','room')}</div><div className="form-three">{field('Ilość','quantity','number')}{field('Jednostka','unit')}{field('Cena za jednostkę (zł)','unit_price','number')}</div>
-    <div className="form-two">{field('Sklep / dostawca','vendor')}{field('Źródło ceny','price_source')}</div><label>Link do produktu — wklej adres z przeglądarki<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={e => setItem({ ...item, link: e.target.value })}/><small>Możesz wkleić adres z https:// albo samą domenę — https:// zostanie dodane automatycznie.</small></label>
+    <div className="form-two">{field('Sklep / dostawca','vendor')}{field('Źródło ceny','price_source')}</div>
+    <label>Link do produktu — wklej adres z przeglądarki<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={e => setItem({ ...item, link: e.target.value })}/><small>Wklej link, a AI spróbuje odczytać nazwę produktu, sklep i cenę z karty produktu.</small></label>
+    <button type="button" className="outline-btn" style={{ width: '100%', justifyContent: 'center', margin: '2px 0 12px' }} disabled={lookupBusy || !String(item.link || '').trim()} onClick={() => onLookup(item)}><Sparkles size={15}/>{lookupBusy ? 'AI analizuje stronę produktu…' : 'Rozpoznaj produkt przez AI'}</button>
     <label>Kolor / styl / uwagi<textarea value={item.notes || ''} onChange={e => setItem({ ...item, notes: e.target.value })}/></label>
     <label className="toggle-label"><input type="checkbox" checked={item.include_in_budget !== false} onChange={e => setItem({ ...item, include_in_budget: e.target.checked })}/> Wliczaj do sumy budżetu</label>
     <label className="toggle-label"><input type="checkbox" checked={!!item.purchased} onChange={e => setItem({ ...item, purchased: e.target.checked })}/> Oznacz jako kupione</label>
