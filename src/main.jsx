@@ -15,6 +15,7 @@ import './style.css';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim();
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
+const GALLERY_BUCKET = 'foresteria-gallery';
 const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
   realtime: { params: { eventsPerSecond: 10 } }
@@ -113,11 +114,54 @@ function App() {
   const [inventoryEditor, setInventoryEditor] = useState(null);
   const [settingsEditor, setSettingsEditor] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [galleryPhotos, setGalleryPhotos] = useState([]);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryUploading, setGalleryUploading] = useState(false);
+  const [galleryError, setGalleryError] = useState('');
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
     window.clearTimeout(notify.timeout);
     notify.timeout = window.setTimeout(() => setNotice(null), 6500);
+  }, []);
+
+  const loadGallery = useCallback(async (quiet = false) => {
+    if (!supabase) {
+      setGalleryPhotos([]);
+      setGalleryError('Brak połączenia z Supabase. Nie można pobrać galerii online.');
+      return;
+    }
+    if (!quiet) setGalleryLoading(true);
+    try {
+      const { data, error } = await supabase.storage
+        .from(GALLERY_BUCKET)
+        .list('', { limit: 200, sortBy: { column: 'created_at', order: 'desc' } });
+      if (error) throw error;
+      const photos = (data || [])
+        .filter(file => file?.name && /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name))
+        .map(file => {
+          const { data: publicData } = supabase.storage.from(GALLERY_BUCKET).getPublicUrl(file.name);
+          const caption = file.name
+            .replace(/^([a-f0-9-]{20,})-/, '')
+            .replace(/\.[^.]+$/, '')
+            .replace(/[-_]+/g, ' ');
+          return {
+            id: file.id || file.name,
+            path: file.name,
+            src: publicData.publicUrl,
+            alt: caption || 'Zdjęcie mieszkania',
+            caption: caption || 'Zdjęcie mieszkania',
+            uploaded: true,
+            createdAt: file.created_at || file.updated_at || null
+          };
+        });
+      setGalleryPhotos(photos);
+      setGalleryError('');
+    } catch (error) {
+      setGalleryError(`Nie udało się pobrać galerii: ${cleanError(error)}. Sprawdź, czy został uruchomiony plik supabase_gallery_setup.sql.`);
+    } finally {
+      if (!quiet) setGalleryLoading(false);
+    }
   }, []);
 
   const loadData = useCallback(async (quiet = false) => {
@@ -206,6 +250,7 @@ function App() {
   }, [session?.user?.id, notify]);
 
   useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => { if (tab === 'Inspiracje') loadGallery(); }, [tab, loadGallery]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -369,6 +414,60 @@ function App() {
     setInventory(list => list.filter(x => x.id !== item.id)); notify('success', 'Usunięto element.');
   }
 
+  async function uploadGalleryFiles(fileList) {
+    if (!admin || !supabase) {
+      notify('error', 'Dodawanie zdjęć wymaga zalogowania jako administratora.');
+      return;
+    }
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const maxBytes = 12 * 1024 * 1024;
+    const invalid = files.filter(file => !['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type) || file.size > maxBytes);
+    if (invalid.length) {
+      notify('error', `Pominięto ${invalid.length} plik(ów). Wybierz JPG, PNG, WEBP, GIF lub AVIF do 12 MB każdy.`);
+    }
+    const valid = files.filter(file => ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type) && file.size <= maxBytes);
+    if (!valid.length) return;
+
+    setGalleryUploading(true);
+    let uploaded = 0;
+    const errors = [];
+    try {
+      for (const file of valid) {
+        const safeName = file.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'zdjecie';
+        const unique = window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const path = `${unique}-${safeName}`;
+        try {
+          const { error } = await supabase.storage.from(GALLERY_BUCKET).upload(path, file, {
+            cacheControl: '3600', upsert: false, contentType: file.type
+          });
+          if (error) errors.push(`${file.name}: ${error.message}`);
+          else uploaded += 1;
+        } catch (error) {
+          errors.push(`${file.name}: ${cleanError(error)}`);
+        }
+      }
+      await loadGallery(true);
+    } finally {
+      setGalleryUploading(false);
+    }
+    if (errors.length) notify('error', `Wysłano ${uploaded} zdjęć. Błędy: ${errors.join(' | ')}`);
+    else notify('success', `Dodano ${uploaded} zdjęć do galerii. Są teraz widoczne na innych urządzeniach.`);
+  }
+
+  async function deleteGalleryPhoto(photo) {
+    if (!admin || !supabase || !photo?.path) return;
+    if (!window.confirm(`Usunąć zdjęcie „${photo.caption}” z galerii?`)) return;
+    try {
+      const { error } = await supabase.storage.from(GALLERY_BUCKET).remove([photo.path]);
+      if (error) throw error;
+      await loadGallery(true);
+      notify('success', 'Usunięto zdjęcie z galerii.');
+    } catch (error) {
+      notify('error', `Nie udało się usunąć zdjęcia: ${cleanError(error)}`);
+    }
+  }
+
   async function saveSettings(event) {
     event.preventDefault();
     if (!admin || !supabase) return;
@@ -416,7 +515,7 @@ function App() {
       {tab === 'Pomieszczenia' && <RoomsView roomFilter={roomFilter} setRoomFilter={setRoomFilter} purchases={filteredPurchases} inventory={filteredInventory} admin={admin} onToggle={togglePurchased} onEditPurchase={setPurchaseEditor} onEditInventory={setInventoryEditor} onAddPurchase={openNewPurchase} onAddInventory={openNewInventory} onDeletePurchase={deletePurchase} onDeleteInventory={deleteInventory}/>}
       {tab === 'Zakupy' && <PurchasesView items={filteredPurchases} categories={categories} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} purchaseFilter={purchaseFilter} setPurchaseFilter={setPurchaseFilter} search={search} setSearch={setSearch} admin={admin} onToggle={togglePurchased} onEdit={setPurchaseEditor} onAdd={openNewPurchase} onDelete={deletePurchase}/>}
       {tab === 'Wyposażenie' && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
-      {tab === 'Inspiracje' && <Inspirations/>}
+      {tab === 'Inspiracje' && <Inspirations admin={admin} photos={galleryPhotos} loading={galleryLoading} uploading={galleryUploading} error={galleryError} onUpload={uploadGalleryFiles} onDelete={deleteGalleryPhoto} onReload={() => loadGallery()}/>}
       {tab === 'Finanse' && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
 
       <footer className="footer"><span>FORESTERIA · B.3.M.07 · GDYNIA</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
@@ -544,20 +643,25 @@ function FinanceView({ settings, purchases, includedTotal, purchasedTotal, estim
   </div>;
 }
 
-function Inspirations() {
+function Inspirations({ admin, photos, loading, uploading, error, onUpload, onDelete, onReload }) {
   const gallery = [
     {
-      src: roomEmptyImage,
+      id: 'reference-empty', src: roomEmptyImage,
       alt: 'Puste wnętrze mieszkania z czarną przeszkloną ścianką',
-      caption: 'Układ bazowy · ścianka z przeszkleniem'
+      caption: 'Układ bazowy · ścianka z przeszkleniem', uploaded: false
     },
     {
-      src: roomTvImage,
+      id: 'reference-tv', src: roomTvImage,
       alt: 'Wnętrze mieszkania z telewizorem na ścianie obok przeszklenia',
-      caption: 'Wariant z telewizorem · strefa dzienna'
-    }
+      caption: 'Wariant z telewizorem · strefa dzienna', uploaded: false
+    },
+    ...(photos || [])
   ];
   const [activeIndex, setActiveIndex] = useState(null);
+
+  useEffect(() => {
+    if (activeIndex !== null && activeIndex >= gallery.length) setActiveIndex(null);
+  }, [activeIndex, gallery.length]);
 
   useEffect(() => {
     if (activeIndex === null) return undefined;
@@ -570,32 +674,56 @@ function Inspirations() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeIndex, gallery.length]);
 
+  function handleFiles(event) {
+    const files = event.target.files;
+    if (files?.length) onUpload(files);
+    event.target.value = '';
+  }
+
   return <div className="page-content">
     <SectionHeading eyebrow="MOODBOARD / KIERUNEK ARANŻACJI" title="Mid-century modern · zieleń, beż i orzech"/>
     <p className="page-lead">Baza aranżacji: zieleń leśna jako akcent, beż jako tło, ciemne drewno jako główny materiał. Mosiądz i matowa czerń są detalami — bez nadmiaru chromu.</p>
-    <div className="gallery-heading"><div><span className="eyebrow">GALERIA MIESZKANIA</span><h3>Wizualizacje i warianty</h3></div><span>{gallery.length} zdjęcia</span></div>
-    <div className="inspiration-photos gallery-grid">
-      {gallery.map((photo, index) => <button
-        type="button"
-        className="gallery-card"
-        key={photo.src}
-        onClick={() => setActiveIndex(index)}
-        aria-label={`Powiększ zdjęcie: ${photo.caption}`}
-      >
-        <span className="gallery-image-wrap"><img src={photo.src} alt={photo.alt} loading="lazy" decoding="async"/><span className="gallery-zoom">Powiększ <ExternalLink size={13}/></span></span>
-        <span className="gallery-caption">{photo.caption}</span>
-      </button>)}
+
+    <section className="gallery-manager panel">
+      <div className="gallery-manager-copy">
+        <div className="eyebrow">GALERIA MIESZKANIA</div>
+        <h3>Twoje zdjęcia i inspiracje</h3>
+        <p>Dodane zdjęcia zapisują się online i będą widoczne na komputerze oraz telefonie.</p>
+      </div>
+      <div className="gallery-manager-actions">
+        {admin ? <label className={`gallery-upload-button ${uploading ? 'is-busy' : ''}`}>
+          <Images size={16}/><span>{uploading ? 'Wysyłanie zdjęć…' : 'Dodaj zdjęcia z komputera'}</span>
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple disabled={uploading} onChange={handleFiles}/>
+        </label> : <div className="gallery-login-hint"><Lock size={15}/> Zaloguj się jako administrator, aby dodawać lub usuwać zdjęcia.</div>}
+        <button type="button" className="outline-btn" onClick={onReload} disabled={loading || uploading}><RefreshCw size={14} className={loading ? 'spin' : ''}/> Odśwież</button>
+      </div>
+      <div className="gallery-manager-foot">JPG, PNG, WEBP, GIF lub AVIF · maksymalnie 12 MB na zdjęcie.</div>
+      {error && <div className="gallery-error" role="alert">{error}</div>}
+      {loading && <div className="gallery-loading">Wczytuję galerię z internetu…</div>}
+    </section>
+
+    <div className="gallery-heading"><div><span className="eyebrow">WIZUALIZACJE I WARIANTY</span><h3>{gallery.length} zdjęć</h3></div><span>{photos?.length || 0} dodanych przez Ciebie</span></div>
+    <div className="inspiration-photos gallery-grid gallery-user-grid">
+      {gallery.map((photo, index) => <article className="gallery-photo-card" key={photo.id || photo.src}>
+        <button type="button" className="gallery-card" onClick={() => setActiveIndex(index)} aria-label={`Powiększ zdjęcie: ${photo.caption}`}>
+          <span className="gallery-image-wrap"><img src={photo.src} alt={photo.alt} loading="lazy" decoding="async"/><span className="gallery-zoom">Powiększ <ExternalLink size={13}/></span></span>
+          <span className="gallery-caption">{photo.caption}</span>
+        </button>
+        {photo.uploaded && admin && <button type="button" className="gallery-delete-button" onClick={() => onDelete(photo)}><Trash2 size={13}/> Usuń zdjęcie</button>}
+      </article>)}
     </div>
-    {activeIndex !== null && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label="Podgląd zdjęcia" onMouseDown={event => { if (event.target === event.currentTarget) setActiveIndex(null); }}>
+    {activeIndex !== null && gallery[activeIndex] && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label="Podgląd zdjęcia" onMouseDown={event => { if (event.target === event.currentTarget) setActiveIndex(null); }}>
       <button type="button" className="gallery-close" onClick={() => setActiveIndex(null)} aria-label="Zamknij">×</button>
-      <button type="button" className="gallery-arrow gallery-prev" onClick={() => setActiveIndex(index => (index - 1 + gallery.length) % gallery.length)} aria-label="Poprzednie zdjęcie">‹</button>
+      {gallery.length > 1 && <button type="button" className="gallery-arrow gallery-prev" onClick={() => setActiveIndex(index => (index - 1 + gallery.length) % gallery.length)} aria-label="Poprzednie zdjęcie">‹</button>}
       <figure className="gallery-viewer"><img src={gallery[activeIndex].src} alt={gallery[activeIndex].alt}/><figcaption>{gallery[activeIndex].caption}</figcaption></figure>
-      <button type="button" className="gallery-arrow gallery-next" onClick={() => setActiveIndex(index => (index + 1) % gallery.length)} aria-label="Następne zdjęcie">›</button>
+      {gallery.length > 1 && <button type="button" className="gallery-arrow gallery-next" onClick={() => setActiveIndex(index => (index + 1) % gallery.length)} aria-label="Następne zdjęcie">›</button>}
     </div>}
+
     <div className="palette-grid">{PALETTE.map(color => <article className="palette-card" key={color.hex}><div className="swatch" style={{ background: color.hex }}/><div><b>{color.name}</b><code>{color.hex}</code><span>{color.share}</span><p>{color.usage}</p></div></article>)}</div>
     <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li></ul></div>
-    </div>;
+  </div>;
 }
+
 function PurchaseModal({ item, setItem, onSubmit, onClose, busy }) {
   const field = (label, key, type = 'text') => <label>{label}<input type={type} value={item[key] ?? ''} step={type === 'number' ? '0.01' : undefined} onChange={e => setItem({ ...item, [key]: type === 'number' ? Number(e.target.value) : e.target.value })}/></label>;
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" onSubmit={onSubmit} onClick={e => e.stopPropagation()}><button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">ZAKUPY / EDYCJA</div><h2>{item.id ? 'Edytuj pozycję' : 'Dodaj pozycję'}</h2>{field('Nazwa produktu','name')}

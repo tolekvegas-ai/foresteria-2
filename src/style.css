@@ -13,3 +13,24 @@
 .gallery-heading{display:flex;align-items:end;justify-content:space-between;margin:24px 0 10px}.gallery-heading h3{font:500 21px 'Playfair Display',serif;margin:5px 0 0}.gallery-heading>span{font-size:9px;color:var(--muted)}
 .gallery-grid{align-items:stretch}.gallery-card{display:block;width:100%;padding:7px;text-align:left;border:1px solid var(--line);border-radius:4px;background:var(--paper);color:var(--ink);cursor:zoom-in;overflow:hidden}.gallery-card:hover{border-color:#aab39f;box-shadow:var(--shadow)}.gallery-image-wrap{display:block;position:relative;overflow:hidden;background:#e8e4da}.gallery-image-wrap img{display:block;width:100%;aspect-ratio:16/9;object-fit:cover;transition:transform .25s ease}.gallery-card:hover img{transform:scale(1.025)}.gallery-zoom{position:absolute;right:9px;bottom:9px;display:inline-flex;align-items:center;gap:5px;padding:6px 8px;border-radius:3px;background:rgba(35,47,37,.88);color:#fff;font-size:9px}.gallery-caption{display:block;padding:10px 6px 4px;color:#72796e;font-size:9px}.gallery-lightbox{position:fixed;inset:0;z-index:100;background:rgba(16,21,17,.94);display:flex;align-items:center;justify-content:center;padding:45px 70px}.gallery-viewer{margin:0;max-width:min(1100px,88vw);max-height:88vh;display:flex;flex-direction:column;align-items:center;gap:12px}.gallery-viewer img{display:block;max-width:100%;max-height:80vh;object-fit:contain;box-shadow:0 12px 50px rgba(0,0,0,.4)}.gallery-viewer figcaption{color:#f2eee4;font-size:11px;text-align:center}.gallery-close,.gallery-arrow{position:absolute;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.1);color:white;display:grid;place-items:center;cursor:pointer}.gallery-close{top:18px;right:22px;width:42px;height:42px;border-radius:50%;font-size:28px;line-height:1}.gallery-arrow{top:50%;transform:translateY(-50%);width:46px;height:58px;border-radius:4px;font-size:38px;line-height:1}.gallery-prev{left:16px}.gallery-next{right:16px}.gallery-close:hover,.gallery-arrow:hover{background:rgba(255,255,255,.22)}
 @media(max-width:600px){.gallery-lightbox{padding:55px 12px}.gallery-viewer{max-width:100%;max-height:85vh}.gallery-viewer img{max-height:72vh}.gallery-arrow{width:36px;height:48px;font-size:30px}.gallery-prev{left:7px}.gallery-next{right:7px}.gallery-close{top:9px;right:10px}}
+
+/* Zarzadzanie galeria — trwałe zdjęcia w Supabase Storage. */
+.gallery-manager{display:grid;grid-template-columns:1fr auto;align-items:center;gap:12px 18px;margin:20px 0 24px;padding:20px 22px}
+.gallery-manager-copy h3{font:500 21px 'Playfair Display',serif;margin:6px 0 5px;color:#30372f}
+.gallery-manager-copy p{margin:0;color:#7a8075;font-size:10px;line-height:1.55}
+.gallery-manager-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap;justify-content:flex-end}
+.gallery-upload-button{display:inline-flex!important;align-items:center;justify-content:center;gap:8px;margin:0!important;padding:10px 14px;border:1px solid var(--forest);border-radius:4px;background:var(--forest);color:#fff!important;font-size:10px!important;cursor:pointer;min-height:36px}
+.gallery-upload-button:hover{background:#243c2d}
+.gallery-upload-button.is-busy{opacity:.65;cursor:wait}
+.gallery-upload-button input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.gallery-login-hint{display:flex;align-items:center;gap:7px;color:#777e72;font-size:10px}
+.gallery-manager-foot{grid-column:1/-1;color:#95998e;font-size:9px}
+.gallery-error{grid-column:1/-1;background:#f8e9e4;border:1px solid #edcec3;color:#944b3b;border-radius:4px;padding:10px 12px;font-size:10px;line-height:1.5}
+.gallery-loading{grid-column:1/-1;color:#66745e;font-size:10px}
+.gallery-user-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));align-items:start}
+.gallery-photo-card{position:relative;min-width:0}
+.gallery-photo-card .gallery-card{height:100%}
+.gallery-delete-button{display:inline-flex;align-items:center;gap:5px;margin:7px 7px 0;border:1px solid #e4d3cc;border-radius:4px;background:#fff8f5;color:#965441;padding:6px 8px;font-size:9px}
+.gallery-delete-button:hover{background:#f8e9e4}
+@media(max-width:760px){.gallery-manager{grid-template-columns:1fr;padding:16px}.gallery-manager-actions{justify-content:flex-start}.gallery-upload-button{width:100%}.gallery-user-grid{grid-template-columns:1fr 1fr}}
+@media(max-width:440px){.gallery-user-grid{grid-template-columns:1fr}}
