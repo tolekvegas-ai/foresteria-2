@@ -21,13 +21,11 @@ const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPAB
   realtime: { params: { eventsPerSecond: 10 } }
 }) : null;
 
-const DEFAULT_SETTINGS = {
-  id: 1, project_code: 'B.3.M.07', location: 'Gdynia Kacze Buki', area_m2: 33.61,
-  balcony_area_m2: 4.14, room_height_m: 2.6, handover_date: '2028-03-20',
-  apartment_price: 339000, parking_price: 22000, budget_limit: 50000,
-  base_estimate: 51969.81, reserve_rate: 0.1, estimate_with_reserve: 57166.79,
-  legacy_budget: 34800, legacy_plan: 32841
-};
+// Safe values used by the public dashboard. Property identifiers, measurements,
+// handover date and apartment/parking prices are fetched only for an admin session.
+const DEFAULT_SETTINGS = { id: 1, budget_limit: 50000, reserve_rate: 0.1 };
+const PUBLIC_TABS = ['Pulpit', 'Zakupy', 'Inspiracje'];
+
 
 const NAV = [
   ['Pulpit', LayoutDashboard], ['Pomieszczenia', House], ['Zakupy', ShoppingBasket],
@@ -55,7 +53,7 @@ const PALETTE = [
   { name: 'Czerń matowa', hex: '#1F1F1F', share: 'Metal', usage: 'Płyta, piekarnik, profile, armatura i część lamp.' }
 ];
 
-const localInventory = seed.inventory.map((item, index) => ({ ...item, id: `local-inventory-${index}`, sort_order: index }));
+const localInventory = []; // Detailed room dimensions are never bundled for public visitors.
 const localPurchases = seed.purchases.map((item, index) => ({
   ...item, id: `local-${item.source_key}`, purchased: false, sort_order: index
 }));
@@ -167,31 +165,55 @@ function App() {
   const loadData = useCallback(async (quiet = false) => {
     if (!supabase) {
       setDataMode('local');
+      setInventory(admin ? localInventory : []);
       return;
     }
     if (!quiet) setDataBusy(true);
+
+    const inventoryPromise = admin
+      ? supabase.from('items').select('*').order('sort_order', { ascending: true })
+      : Promise.resolve({ data: [], error: null });
+    const settingsTable = admin ? 'project_settings' : 'project_public_settings';
     const [purchaseResult, inventoryResult, settingsResult] = await Promise.all([
       supabase.from('shopping_items').select('*').order('sort_order', { ascending: true }),
-      supabase.from('items').select('*').order('sort_order', { ascending: true }),
-      supabase.from('project_settings').select('*').eq('id', 1).maybeSingle()
+      inventoryPromise,
+      supabase.from(settingsTable).select('*').eq('id', 1).maybeSingle()
     ]);
-    const errors = [purchaseResult.error, inventoryResult.error, settingsResult.error].filter(Boolean);
-    if (purchaseResult.error || inventoryResult.error) {
+
+    if (purchaseResult.error) {
       setDataMode('local');
       setPurchases(localPurchases);
-      setInventory(localInventory);
-      if (!quiet) notify('error', `Nie udało się wczytać bazy: ${errors.map(cleanError).join(' | ')}. Wyświetlam dane z dołączonego zestawu. Uruchom plik supabase_setup.sql w Supabase.`);
+      setInventory([]);
+      if (!quiet) notify('error', `Nie udało się wczytać listy zakupów: ${cleanError(purchaseResult.error)}. Wyświetlam dane dołączone do aplikacji.`);
     } else {
       const pRows = purchaseResult.data || [];
-      const iRows = inventoryResult.data || [];
       setPurchases(pRows.length ? pRows : localPurchases);
-      setInventory(iRows.length ? iRows : localInventory);
       setDataMode(pRows.length ? 'remote' : 'local');
-      if (settingsResult.data) setSettings({ ...DEFAULT_SETTINGS, ...settingsResult.data });
-      if (!pRows.length && !quiet) notify('warning', 'Tabela zakupów jest pusta. Uruchom supabase_setup.sql, aby wczytać Twoją listę zakupów z arkusza.');
+      if (!pRows.length && !quiet) notify('warning', 'Lista zakupów w bazie jest pusta. Wyświetlam kopię z arkusza.');
     }
+
+    if (admin) {
+      if (inventoryResult.error) {
+        setInventory([]);
+        if (!quiet) notify('error', `Nie udało się wczytać prywatnych wymiarów lokalu: ${cleanError(inventoryResult.error)}`);
+      } else {
+        setInventory(inventoryResult.data || []);
+      }
+    } else {
+      setInventory([]);
+    }
+
+    if (settingsResult.error) {
+      setSettings(DEFAULT_SETTINGS);
+      if (!quiet) notify('warning', `Nie udało się pobrać ustawień pulpitu: ${cleanError(settingsResult.error)}. Używam bezpiecznych wartości domyślnych.`);
+    } else if (settingsResult.data) {
+      setSettings({ ...DEFAULT_SETTINGS, ...settingsResult.data });
+    } else {
+      setSettings(DEFAULT_SETTINGS);
+    }
+
     if (!quiet) setDataBusy(false);
-  }, [notify]);
+  }, [notify, admin]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -254,13 +276,17 @@ function App() {
 
   useEffect(() => {
     if (!supabase) return undefined;
-    const channel = supabase.channel('foresteria-live-sync')
+    let channel = supabase.channel('foresteria-live-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, () => loadData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => loadData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true))
-      .subscribe();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_public_settings' }, () => loadData(true));
+    if (admin) {
+      channel = channel
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => loadData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true));
+    }
+    channel.subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [loadData]);
+  }, [loadData, admin]);
 
   const includedTotal = useMemo(() => purchases.filter(x => x.include_in_budget !== false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
   const optionalTotal = useMemo(() => purchases.filter(x => x.include_in_budget === false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
@@ -331,12 +357,28 @@ function App() {
     setLoginError(error ? friendlyAuthError(error) : 'Wysłano wiadomość z linkiem do ustawienia nowego hasła. Sprawdź skrzynkę i folder SPAM.');
   }
 
+  const navigateTo = useCallback((nextTab) => {
+    if (!admin && !PUBLIC_TABS.includes(nextTab)) {
+      setLoginError('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
+      setProfileError('');
+      setLoginOpen(true);
+      setMobileNav(false);
+      return;
+    }
+    setTab(nextTab);
+    setMobileNav(false);
+  }, [admin]);
+
+  useEffect(() => {
+    if (!admin && !PUBLIC_TABS.includes(tab)) setTab('Pulpit');
+  }, [admin, tab]);
+
   async function logout() {
     if (supabase) {
       const { error } = await supabase.auth.signOut();
       if (error) notify('error', cleanError(error));
     }
-    setSession(null); setAdmin(false); setProfileState('anonymous');
+    setSession(null); setAdmin(false); setProfileState('anonymous'); setTab('Pulpit');
     notify('success', 'Wylogowano. Publiczny podgląd pozostaje dostępny.');
   }
 
@@ -489,7 +531,7 @@ function App() {
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand"><div className="brand-mark"><Leaf size={21}/></div><div><b>FORESTERIA</b><small>WŁASNY KĄT ZA LASEM</small></div><button className="mobile-close" onClick={() => setMobileNav(false)} aria-label="Zamknij menu"><X/></button></div>
       <div className="sidebar-label">PRZESTRZEŃ PROJEKTU</div>
-      <nav>{NAV.map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => { setTab(name); setMobileNav(false); }}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
+      <nav>{NAV.filter(([name]) => admin || PUBLIC_TABS.includes(name)).map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => navigateTo(name)}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
       <div className="sidebar-bottom">
         <div className="public-note"><Lock size={16}/><div><b>Publiczny podgląd</b><small>Edycja tylko dla administratora</small></div></div>
         {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={16}/> Panel administratora</button>}
@@ -499,26 +541,26 @@ function App() {
     <main className="main-content">
       <header className="topbar">
         <button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Otwórz menu"><Menu/></button>
-        <div><div className="eyebrow">FORESTERIA / {settings.location || 'GDYNIA'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
+        <div><div className="eyebrow">{admin ? `FORESTERIA / ${settings.location || 'LOKAL'}` : 'FORESTERIA / PUBLICZNY PODGLĄD'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
         <div className="topbar-right"><span className={`sync-pill ${dataMode === 'remote' ? 'is-live' : ''}`}><i/>{dataMode === 'remote' ? 'Synchronizacja aktywna' : 'Podgląd danych'}</span>
           {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={15}/> Zaloguj</button>}
           <button className="icon-btn" title="Odśwież dane" onClick={() => loadData()} disabled={dataBusy}><RefreshCw size={16} className={dataBusy ? 'spin' : ''}/></button>
         </div>
       </header>
 
-      {!supabase && <div className="alert alert-error"><AlertTriangle size={17}/> Brak konfiguracji Supabase. Wymagane są zmienne VITE_SUPABASE_URL i VITE_SUPABASE_ANON_KEY w Netlify.</div>}
+      {!supabase && <div className="alert alert-error"><AlertTriangle size={17}/> Brak konfiguracji Supabase. Wymagane są zmienne VITE_SUPABASE_URL i VITE_SUPABASE_ANON_KEY w ustawieniach Cloudflare Pages.</div>}
       {supabase && dataMode === 'local' && <div className="alert alert-warning"><AlertTriangle size={17}/><div><b>Wyświetlam kopię danych z projektu.</b><span>Nie potwierdzono odczytu tabeli shopping_items. Uruchom plik <code>supabase_setup.sql</code> w Supabase, aby aktywować zapis i synchronizację.</span></div></div>}
       {profileError && <div className="alert alert-error"><AlertTriangle size={17}/><span>Problem z sesją lub profilem administratora: {profileError}</span></div>}
       {notice && <div className={`alert alert-${notice.kind}`} role="status">{notice.kind === 'error' ? <AlertTriangle size={17}/> : <CheckCircle2 size={17}/>}<span>{notice.message}</span><button onClick={() => setNotice(null)} aria-label="Zamknij komunikat"><X size={15}/></button></div>}
 
-      {tab === 'Pulpit' && <Dashboard settings={settings} purchases={purchases} inventory={inventory} purchasedTotal={purchasedTotal} includedTotal={includedTotal} optionalTotal={optionalTotal} estimateWithReserve={estimateWithReserve} progress={progress} groupedTotals={groupedTotals} linkCount={purchases.filter(item => !!item.link).length} onNavigate={setTab} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
-      {tab === 'Pomieszczenia' && <RoomsView roomFilter={roomFilter} setRoomFilter={setRoomFilter} purchases={filteredPurchases} inventory={filteredInventory} admin={admin} onToggle={togglePurchased} onEditPurchase={setPurchaseEditor} onEditInventory={setInventoryEditor} onAddPurchase={openNewPurchase} onAddInventory={openNewInventory} onDeletePurchase={deletePurchase} onDeleteInventory={deleteInventory}/>}
+      {tab === 'Pulpit' && <Dashboard settings={settings} purchases={purchases} inventory={inventory} purchasedTotal={purchasedTotal} includedTotal={includedTotal} optionalTotal={optionalTotal} estimateWithReserve={estimateWithReserve} progress={progress} groupedTotals={groupedTotals} linkCount={purchases.filter(item => !!item.link).length} onNavigate={navigateTo} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
+      {tab === 'Pomieszczenia' && admin && <RoomsView roomFilter={roomFilter} setRoomFilter={setRoomFilter} purchases={filteredPurchases} inventory={filteredInventory} admin={admin} onToggle={togglePurchased} onEditPurchase={setPurchaseEditor} onEditInventory={setInventoryEditor} onAddPurchase={openNewPurchase} onAddInventory={openNewInventory} onDeletePurchase={deletePurchase} onDeleteInventory={deleteInventory}/>}
       {tab === 'Zakupy' && <PurchasesView items={filteredPurchases} categories={categories} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} purchaseFilter={purchaseFilter} setPurchaseFilter={setPurchaseFilter} search={search} setSearch={setSearch} admin={admin} onToggle={togglePurchased} onEdit={setPurchaseEditor} onAdd={openNewPurchase} onDelete={deletePurchase}/>}
-      {tab === 'Wyposażenie' && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
+      {tab === 'Wyposażenie' && admin && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
       {tab === 'Inspiracje' && <Inspirations admin={admin} photos={galleryPhotos} loading={galleryLoading} uploading={galleryUploading} error={galleryError} onUpload={uploadGalleryFiles} onDelete={deleteGalleryPhoto} onReload={() => loadGallery()}/>}
-      {tab === 'Finanse' && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
+      {tab === 'Finanse' && admin && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
 
-      <footer className="footer"><span>FORESTERIA · B.3.M.07 · GDYNIA</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
+      <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
     </main>
 
     {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
@@ -561,14 +603,14 @@ function Dashboard({ settings, purchases, inventory, purchasedTotal, includedTot
   const above = estimateWithReserve - budget;
   return <div className="page-content">
     <section className="hero-panel">
-      <div className="hero-copy"><span className="hero-tag">PLAN WYKOŃCZENIA / 2026–2028</span><h2>Powoli. Świadomie.<br/><i>Po swojemu.</i></h2><p>Jeden panel na zakupy, wymiary, inspiracje i koszty mieszkania. Prace własne — robocizna w planie: 0 zł.</p><div className="hero-meta"><span><MapPin size={14}/> {settings.location}</span><span><House size={14}/> {number(settings.area_m2)} m² + balkon {number(settings.balcony_area_m2)} m²</span></div></div>
+      <div className="hero-copy"><span className="hero-tag">PLAN WYKOŃCZENIA</span><h2>Powoli. Świadomie.<br/><i>Po swojemu.</i></h2><p>Jeden panel na zakupy, postępy i inspiracje. Szczegóły lokalu pozostają w strefie administratora.</p>{admin && <div className="hero-meta"><span><MapPin size={14}/> {settings.location}</span><span><House size={14}/> {number(settings.area_m2)} m² + balkon {number(settings.balcony_area_m2)} m²</span></div>}</div>
       <div className="hero-symbol"><Leaf size={104} strokeWidth={0.75}/><span>F / 02</span></div>
     </section>
     <section className="stat-grid">
-      <StatCard label="Plan zakupów · bez rezerwy" value={currency(includedTotal)} note="Na podstawie arkusza B3M07 Mid-century" icon={ShoppingBasket}/>
+      <StatCard label="Plan zakupów · bez rezerwy" value={currency(includedTotal)} note="Na podstawie aktualnej listy zakupów" icon={ShoppingBasket}/>
       <StatCard label={`Plan z rezerwą ${number(Number(settings.reserve_rate ?? 0.1) * 100)}%`} value={currency(estimateWithReserve)} note="Wartość z podsumowania arkusza" icon={Wallet}/>
       <StatCard label="Twój limit" value={currency(budget)} note={above > 0 ? `Plan przekracza limit o ${currency(above)}` : `Pozostaje ${currency(-above)}`} icon={Ruler}/>
-      <StatCard label="Pozycje zakupowe z arkusza" value={purchases.length} note={`${linkCount} linków produktowych · ${inventory.length} pozycji wymiarowych`} icon={PackageCheck}/>
+      <StatCard label="Pozycje zakupowe z arkusza" value={purchases.length} note={`${linkCount} linków produktowych${admin ? ` · ${inventory.length} pozycji wymiarowych` : ''}` } icon={PackageCheck}/>
     </section>
     <div className="dashboard-grid">
       <section className="panel budget-panel">
@@ -584,17 +626,16 @@ function Dashboard({ settings, purchases, inventory, purchasedTotal, includedTot
         <button className="text-action" onClick={() => onNavigate('Zakupy')}>Otwórz listę zakupów <ArrowUpRight size={15}/></button>
       </section>
     </div>
-    <section className="panel category-panel"><SectionHeading eyebrow="STRUKTURA WYDATKÓW" title="Koszty według kategorii z arkusza"><button className="text-action" onClick={() => onNavigate('Finanse')}>Pełne finanse <ArrowUpRight size={15}/></button></SectionHeading>
+    <section className="panel category-panel"><SectionHeading eyebrow="STRUKTURA WYDATKÓW" title="Koszty według kategorii z arkusza">{admin && <button className="text-action" onClick={() => onNavigate('Finanse')}>Pełne finanse <ArrowUpRight size={15}/></button>}</SectionHeading>
       <div className="category-bars">{groupedTotals.map(([name, value]) => <div className="category-bar-row" key={name}><span>{name}</span><div className="bar-track"><div style={{ width: `${value / Math.max(1, groupedTotals[0]?.[1] || 1) * 100}%` }}/></div><b>{currency(value)}</b></div>)}</div>
       <p className="fine-print category-footnote">W zestawieniu ujęto {purchases.filter(item => item.include_in_budget !== false).length} pozycji wliczanych do budżetu. Opcjonalne pozycje poza sumą: {currency(optionalTotal)}.</p>
     </section>
-    <SectionHeading eyebrow="STREFY MIESZKANIA" title="Projekt podzielony na pomieszczenia"/>
-    <div className="room-cards">{ROOMS.slice(0, 5).map(({ name, icon: Icon, description }) => <button className="room-tile" key={name} onClick={() => onNavigate('Pomieszczenia')}><span className="room-tile-icon"><Icon size={20}/></span><b>{name}</b><small>{description}</small><ArrowUpRight size={16}/></button>)}</div>
+    {admin && <><SectionHeading eyebrow="STREFY MIESZKANIA" title="Projekt podzielony na pomieszczenia"/><div className="room-cards">{ROOMS.slice(0, 5).map(({ name, icon: Icon, description }) => <button className="room-tile" key={name} onClick={() => onNavigate('Pomieszczenia')}><span className="room-tile-icon"><Icon size={20}/></span><b>{name}</b><small>{description}</small><ArrowUpRight size={16}/></button>)}</div></>}
   </div>;
 }
 
 function RoomsView({ roomFilter, setRoomFilter, purchases, inventory, admin, onToggle, onEditPurchase, onEditInventory, onAddPurchase, onAddInventory, onDeletePurchase, onDeleteInventory }) {
-  return <div className="page-content"><div className="intro-block"><div className="eyebrow">UKŁAD LOKALU / B.3.M.07</div><p>Wybierz strefę, aby zobaczyć przypisane zakupy i wymiary. Lokal ma 33,61 m² powierzchni użytkowej oraz balkon 4,14 m².</p></div>
+  return <div className="page-content"><div className="intro-block"><div className="eyebrow">UKŁAD LOKALU</div><p>Wybierz strefę, aby zobaczyć przypisane zakupy i szczegółowe wymiary lokalu.</p></div>
     <div className="room-select-grid">{ROOMS.map(({ name, icon: Icon, description }) => <button key={name} onClick={() => setRoomFilter(name)} className={`room-select ${roomFilter === name ? 'selected' : ''}`}><Icon size={20}/><b>{name}</b><small>{description}</small></button>)}</div>
     <SectionHeading eyebrow={`WYBRANA STREFA · ${roomFilter.toUpperCase()}`} title="Zakupy w tej strefie">{admin && <button className="primary-btn" onClick={onAddPurchase}><Plus size={15}/> Dodaj zakup</button>}</SectionHeading>
     <PurchaseRows items={purchases} admin={admin} onToggle={onToggle} onEdit={onEditPurchase} onDelete={onDeletePurchase}/>
@@ -636,7 +677,7 @@ function InventoryTable({ items, admin, onEdit, onDelete }) {
 function FinanceView({ settings, purchases, includedTotal, purchasedTotal, estimateWithReserve, groupedTotals, admin, onEditSettings }) {
   const budget = Number(settings.budget_limit || 50000);
   const remainder = budget - estimateWithReserve;
-  return <div className="page-content"><SectionHeading eyebrow="FINANSE / KOSZTORYS B.3.M.07" title="Budżet wykończenia">{admin && <button className="outline-btn" onClick={onEditSettings}><Pencil size={15}/> Zmień limit / rezerwę</button>}</SectionHeading>
+  return <div className="page-content"><SectionHeading eyebrow="FINANSE / KOSZTORYS {settings.project_code || 'PROJEKT'}" title="Budżet wykończenia">{admin && <button className="outline-btn" onClick={onEditSettings}><Pencil size={15}/> Zmień limit / rezerwę</button>}</SectionHeading>
     <div className="finance-summary-grid"><div className="finance-total"><span>Plan zakupów bez rezerwy</span><b>{currency(includedTotal)}</b><small>Ujęte w podsumowaniu arkusza</small></div><div className="finance-total"><span>Plan z rezerwą {number(Number(settings.reserve_rate || 0) * 100)}%</span><b>{currency(estimateWithReserve)}</b><small>Materiały, AGD, meble, dodatki i 10% buforu</small></div><div className="finance-total"><span>Zakupy oznaczone jako kupione</span><b>{currency(purchasedTotal)}</b><small>{purchases.filter(x => x.purchased).length} pozycji</small></div></div>
     <div className="budget-comparison"><div><span>Limit projektu</span><b>{currency(budget)}</b></div><div className="budget-track"><div style={{ width: `${Math.min(100, estimateWithReserve / Math.max(budget, 1) * 100)}%` }}/></div><strong className={remainder < 0 ? 'negative' : 'positive'}>{remainder < 0 ? `Przekroczenie limitu: ${currency(Math.abs(remainder))}` : `Zapas: ${currency(remainder)}`}</strong></div>
     <div className="finance-layout"><section className="panel"><div className="eyebrow">PODZIAŁ NA KATEGORIE</div><h3>Koszty z arkusza</h3><div className="finance-category-list">{groupedTotals.map(([name, value]) => <div key={name}><span>{name}</span><b>{currency(value)}</b></div>)}</div></section><section className="panel"><div className="eyebrow">ZAŁOŻENIA PROJEKTOWE</div><h3>Dane lokalu</h3><div className="assumption-list"><div><span>Powierzchnia użytkowa</span><b>{number(settings.area_m2)} m²</b></div><div><span>Balkon</span><b>{number(settings.balcony_area_m2)} m²</b></div><div><span>Założona wysokość</span><b>{number(settings.room_height_m)} m</b></div><div><span>Planowany odbiór</span><b>{settings.handover_date ? new Date(`${settings.handover_date}T12:00:00`).toLocaleDateString('pl-PL') : '—'}</b></div><div><span>Cena mieszkania</span><b>{currency(settings.apartment_price)}</b></div><div><span>Miejsce postojowe</span><b>{currency(settings.parking_price)}</b></div><div><span>Robocizna</span><b>0 zł · prace własne</b></div></div><div className="historical-note"><b>Starszy szacunek — archiwalna checklista</b><span>{currency(settings.legacy_plan)} plan zakupów przy limicie {currency(settings.legacy_budget)}. Nowszy arkusz kosztorysowy zastępuje tę kwotę jako aktualna podstawa planu.</span></div></section></div>
