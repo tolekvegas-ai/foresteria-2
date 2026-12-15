@@ -39,3 +39,4 @@ where source_key is not null;
 ```
 
 Oczekiwany wynik: **78 pozycji**, **47 linków**, **51 969,81 zł** sumy bazowej i **920,00 zł** opcjonalnych pozycji.
+Aktualizacja.
