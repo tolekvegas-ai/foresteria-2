@@ -9,6 +9,8 @@ import {
   Refrigerator, CalendarDays, MapPin, RotateCcw, Save
 } from 'lucide-react';
 import seed from './data.json';
+import roomEmptyImage from './assets/foresteria-room-empty.png';
+import roomTvImage from './assets/foresteria-room-tv.png';
 import './style.css';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim();
@@ -543,15 +545,57 @@ function FinanceView({ settings, purchases, includedTotal, purchasedTotal, estim
 }
 
 function Inspirations() {
-  return <div className="page-content"><SectionHeading eyebrow="MOODBOARD / KIERUNEK ARANŻACJI" title="Mid-century modern · zieleń, beż i orzech"/>
-    <p className="page-lead">Baza aranżacji: zieleń leśna jako akcent, beż jako tło, ciemne drewno jako główny materiał. Mosiądz i matowa czerń są detalami — bez nadmiaru chromu.</p>
-    <div className="inspiration-photos"><figure><img src="/images/foresteria-room-empty.png" alt="Puste wnętrze mieszkania z czarną przeszkloną ścianką"/><figcaption>Układ bazowy · ścianka z przeszkleniem</figcaption></figure><figure><img src="/images/foresteria-room-tv.png" alt="Wnętrze mieszkania z telewizorem na ścianie obok przeszklenia"/><figcaption>Wariant z telewizorem · strefa dzienna</figcaption></figure></div>
-    <div className="palette-grid">{PALETTE.map(color => <article className="palette-card" key={color.hex}><div className="swatch" style={{ background: color.hex }}/><div><b>{color.name}</b><code>{color.hex}</code><span>{color.share}</span><p>{color.usage}</p></div></article>)}</div>
-    <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li>
-    </ul></div>
-  </div>;
-}
+  const gallery = [
+    {
+      src: roomEmptyImage,
+      alt: 'Puste wnętrze mieszkania z czarną przeszkloną ścianką',
+      caption: 'Układ bazowy · ścianka z przeszkleniem'
+    },
+    {
+      src: roomTvImage,
+      alt: 'Wnętrze mieszkania z telewizorem na ścianie obok przeszklenia',
+      caption: 'Wariant z telewizorem · strefa dzienna'
+    }
+  ];
+  const [activeIndex, setActiveIndex] = useState(null);
 
+  useEffect(() => {
+    if (activeIndex === null) return undefined;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') setActiveIndex(null);
+      if (event.key === 'ArrowRight') setActiveIndex(index => (index + 1) % gallery.length);
+      if (event.key === 'ArrowLeft') setActiveIndex(index => (index - 1 + gallery.length) % gallery.length);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeIndex, gallery.length]);
+
+  return <div className="page-content">
+    <SectionHeading eyebrow="MOODBOARD / KIERUNEK ARANŻACJI" title="Mid-century modern · zieleń, beż i orzech"/>
+    <p className="page-lead">Baza aranżacji: zieleń leśna jako akcent, beż jako tło, ciemne drewno jako główny materiał. Mosiądz i matowa czerń są detalami — bez nadmiaru chromu.</p>
+    <div className="gallery-heading"><div><span className="eyebrow">GALERIA MIESZKANIA</span><h3>Wizualizacje i warianty</h3></div><span>{gallery.length} zdjęcia</span></div>
+    <div className="inspiration-photos gallery-grid">
+      {gallery.map((photo, index) => <button
+        type="button"
+        className="gallery-card"
+        key={photo.src}
+        onClick={() => setActiveIndex(index)}
+        aria-label={`Powiększ zdjęcie: ${photo.caption}`}
+      >
+        <span className="gallery-image-wrap"><img src={photo.src} alt={photo.alt} loading="lazy" decoding="async"/><span className="gallery-zoom">Powiększ <ExternalLink size={13}/></span></span>
+        <span className="gallery-caption">{photo.caption}</span>
+      </button>)}
+    </div>
+    {activeIndex !== null && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label="Podgląd zdjęcia" onMouseDown={event => { if (event.target === event.currentTarget) setActiveIndex(null); }}>
+      <button type="button" className="gallery-close" onClick={() => setActiveIndex(null)} aria-label="Zamknij">×</button>
+      <button type="button" className="gallery-arrow gallery-prev" onClick={() => setActiveIndex(index => (index - 1 + gallery.length) % gallery.length)} aria-label="Poprzednie zdjęcie">‹</button>
+      <figure className="gallery-viewer"><img src={gallery[activeIndex].src} alt={gallery[activeIndex].alt}/><figcaption>{gallery[activeIndex].caption}</figcaption></figure>
+      <button type="button" className="gallery-arrow gallery-next" onClick={() => setActiveIndex(index => (index + 1) % gallery.length)} aria-label="Następne zdjęcie">›</button>
+    </div>}
+    <div className="palette-grid">{PALETTE.map(color => <article className="palette-card" key={color.hex}><div className="swatch" style={{ background: color.hex }}/><div><b>{color.name}</b><code>{color.hex}</code><span>{color.share}</span><p>{color.usage}</p></div></article>)}</div>
+    <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li></ul></div>
+    </div>;
+}
 function PurchaseModal({ item, setItem, onSubmit, onClose, busy }) {
   const field = (label, key, type = 'text') => <label>{label}<input type={type} value={item[key] ?? ''} step={type === 'number' ? '0.01' : undefined} onChange={e => setItem({ ...item, [key]: type === 'number' ? Number(e.target.value) : e.target.value })}/></label>;
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" onSubmit={onSubmit} onClick={e => e.stopPropagation()}><button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">ZAKUPY / EDYCJA</div><h2>{item.id ? 'Edytuj pozycję' : 'Dodaj pozycję'}</h2>{field('Nazwa produktu','name')}
