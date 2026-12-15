@@ -1,94 +1,41 @@
-# Foresteria 2.0 — wersja naprawiona
+# Foresteria 2.0 — pulpit oparty na oryginalnym arkuszu B.3.M.07
 
-Panel projektu mieszkania B.3.M.07 w Gdyni Kaczych Bukach. Publiczny podgląd, prywatna edycja administratora, zapis w Supabase i synchronizacja zmian pomiędzy urządzeniami.
+## Zawartość źródłowa
 
-## Co jest w projekcie
+Dane zostały przeniesione z dostarczonego skoroszytu `lista_zakupow_B3M07_mid_century (1).xlsx` oraz listy wymiarów `lista_mebli.pdf`.
 
-- Pulpit z limitem budżetu, prognozą kosztów i postępem zakupów.
-- Pomieszczenia z filtrowaniem zakupów oraz wymiarów.
-- Zakupy: 78 pozycji przeniesionych z arkusza `lista_zakupow_B3M07_mid_century` (Materiał, Kuchnia i AGD, Elektryka, Meble i RTV). Dwie lampy z dodatkowych wierszy w arkuszu są oznaczone jako opcjonalne i wyłączone z podsumowania źródłowego.
-- Wyposażenie: 18 pozycji i uwag z PDF `lista_mebli.pdf`.
-- Inspiracje: paleta kolorów i dwa przekazane obrazy wnętrza.
-- Finanse: kosztorys z Excela, 10% rezerwy, limit 50 000 zł i historyczny szacunek 34 800 zł z wcześniejszej checklisty.
-- Widoczne komunikaty błędów logowania, kontroli roli administratora i zapisu do bazy.
-- Supabase Auth, RLS i Realtime.
+- 78 pozycji zakupowych z arkusza.
+- 47 rzeczywistych adresów URL odzyskanych z hiperłączy osadzonych w komórkach Excela.
+- 18 pozycji wymiarowych.
+- 12 kategorii kosztowych z zakładki `Podsumowanie` (w tym RTV = 0 zł).
+- Suma pozycji wliczonych do budżetu: **51 969,81 zł**.
+- Rezerwa 10%: **5 196,98 zł**.
+- Razem z rezerwą: **57 166,79 zł**.
+- Dwie dodatkowe lampy o wartości **920 zł** są opcjonalne i pozostają poza sumą bazową.
+- Limit projektu pozostaje ustawiony na **50 000 zł**.
 
-## Pierwsze uruchomienie / aktualizacja istniejącego Supabase
+Pulpit liczy sumy z aktualnej listy pozycji zakupowych. Wykres kategorii obejmuje wszystkie kategorie z arkusza, także puste wartości zerowe. Linki są widoczne jako przyciski „Otwórz”. Formularz edycji przyjmuje pełny URL albo samą domenę.
 
-1. Otwórz projekt Supabase `gdzxmfhgmvxkfnsozskb`.
-2. Wejdź w **SQL Editor → New query**.
-3. Skopiuj i uruchom cały plik `supabase_setup.sql`.
-   - Skrypt zachowuje istniejącą tabelę `public.items` z poprzedniej wersji.
-   - Tworzy `shopping_items` oraz `project_settings`.
-   - Dodaje listę 78 zakupów i polityki dostępu.
-   - Rejestruje tabele w Supabase Realtime.
-   - Ponowne uruchomienie nie dubluje zakupów (`source_key`).
-4. W **Authentication → Users** sprawdź, czy istnieje użytkownik, którym logujesz się do strony. Jeżeli nie — utwórz go. Użytkownik musi mieć potwierdzony adres e-mail; w razie potrzeby oznacz go jako Confirmed.
-5. Nadaj temu kontu rolę administratora. W SQL Editor uruchom poniższe zapytanie, zastępując adres dokładnym e-mailem logowania:
+## Wdrożenie
 
-```sql
-insert into public.profiles (id, is_admin)
-select id, true
-from auth.users
-where lower(email) = lower('TWÓJ_PRAWDZIWY_EMAIL')
-on conflict (id)
-do update set is_admin = true;
-```
+1. Rozpakuj ZIP.
+2. Wgraj zawartość katalogu projektu do głównego katalogu repozytorium GitHub `foresteria-2`, zastępując stare pliki. Zachowaj strukturę `src/` i `public/`.
+3. **Nie wgrywaj pliku `.env`**. Zmienne `VITE_SUPABASE_URL` i `VITE_SUPABASE_ANON_KEY` pozostają w ustawieniach Netlify.
+4. W Supabase → SQL Editor uruchom cały plik `supabase_setup.sql`. Skrypt jest powtarzalny: tworzy/uzupełnia tabele, wstawia lub aktualizuje pozycje z arkusza i linki, a istniejące flagi „kupione” zachowuje. Limit budżetu 50 000 zł nie jest nadpisywany.
+5. Po commicie GitHub Netlify powinien automatycznie wykonać deploy. Build: `npm run build`, katalog publikacji: `dist`.
 
-**Uwaga:** SQL Editor może zwrócić `Success`, nawet jeśli nie znalazł użytkownika i nie zmienił żadnego wiersza. Po uruchomieniu sprawdź wynik:
+## Kontrola po imporcie
+
+W Supabase uruchom:
 
 ```sql
-select u.email, p.is_admin
-from auth.users u
-left join public.profiles p on p.id = u.id
-where lower(u.email) = lower('TWÓJ_PRAWDZIWY_EMAIL');
+select
+  count(*) as liczba_pozycji,
+  count(*) filter (where link is not null and length(trim(link)) > 0) as liczba_linkow,
+  round(sum(price) filter (where include_in_budget), 2) as suma_bez_rezerwy,
+  round(sum(price) filter (where not include_in_budget), 2) as pozycje_opcjonalne
+from public.shopping_items
+where source_key is not null;
 ```
 
-Wynik ma zawierać Twój e-mail i `is_admin = true`. Sam komunikat „Success” bez zwróconego wiersza nie potwierdza nadania uprawnień.
-
-Jeżeli logowanie Auth powiedzie się, ale rola nie jest nadana, aplikacja pokaże w oknie logowania gotowy SQL wypełniony e-mailem aktualnie zalogowanego konta. Uruchom go w SQL Editor, wróć na stronę i kliknij **Sprawdź uprawnienia ponownie**. Jeśli formularz zwraca „Nieprawidłowy e-mail lub hasło”, konto/hasło wymaga sprawdzenia w Authentication → Users albo użycia resetowania hasła.
-
-## Netlify
-
-- Build command: `npm run build`
-- Publish directory: `dist`
-- Base directory: puste / `/`
-- Environment variables:
-  - `VITE_SUPABASE_URL` = `https://gdzxmfhgmvxkfnsozskb.supabase.co`
-  - `VITE_SUPABASE_ANON_KEY` = Twój klucz `sb_publishable_...`
-
-Po zmianie zmiennych środowiskowych wykonaj nowy deploy. Nie wysyłaj pliku `.env` do GitHuba. Klucz `service_role` / `secret` nigdy nie może znaleźć się w aplikacji przeglądarkowej.
-
-## Test logowania i edycji
-
-1. Otwórz stronę i wybierz **Zaloguj**.
-2. Jeżeli dane są błędne, komunikat pojawi się w samym oknie logowania.
-3. Jeżeli logowanie Auth powiedzie się, ale konto nie ma roli administratora, okno pokaże gotowe zapytanie SQL z e-mailem aktualnie zalogowanego konta.
-4. Po uzyskaniu `is_admin = true` pojawi się potwierdzenie administratora, a przy zakupach i wymiarach aktywują się przyciski edycji.
-5. Zmiany zapisują się w Supabase. Realtime odświeża dane na innych urządzeniach.
-
-## Dane źródłowe i założenia
-
-- Lokal: B.3.M.07, Gdynia Kacze Buki.
-- Powierzchnia użytkowa: 33,61 m²; balkon: 4,14 m².
-- Wysokość 2,60 m jest założeniem z arkusza, do zweryfikowania pomiarem.
-- Kosztorys z Excela: 51 969,81 zł przed rezerwą; rezerwa 10%; razem 57 166,79 zł.
-- Limit projektu ustawiony na 50 000 zł (można zmienić w panelu administratora).
-- Starsza checklista HTML: budżet 34 800 zł i plan 32 841 zł — pokazane wyłącznie jako historyczny szacunek.
-- Wymiary z PDF są orientacyjne, odczytane z rzutu bez skali; wysokości są propozycjami.
-- Kolory: zieleń `#2F4B3A`, beż `#D9C9A8`, orzech `#4B3424`, mosiądz `#B08D57`, czerń `#1F1F1F`.
-
-## Lokalne uruchomienie
-
-```bash
-npm install
-cp .env.example .env
-# wstaw wartości Supabase do .env
-npm run dev
-```
-
-Test kompilacji:
-
-```bash
-npm run build
-```
+Oczekiwany wynik: **78 pozycji**, **47 linków**, **51 969,81 zł** sumy bazowej i **920,00 zł** opcjonalnych pozycji.
