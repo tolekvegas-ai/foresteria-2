@@ -6,7 +6,7 @@ import {
   Plus, Check, Trash2, ExternalLink, Menu, X, Leaf, ArrowUpRight, RefreshCw,
   Search, Pencil, CheckCircle2, AlertTriangle, CircleHelp, Settings, PackageCheck,
   SlidersHorizontal, ChevronDown, Copy, Mail, DoorOpen, Sofa, Bath, PlugZap,
-  Refrigerator, CalendarDays, MapPin, RotateCcw, Save, Sparkles
+  Refrigerator, CalendarDays, MapPin, RotateCcw, Save, Sparkles, Layers
 } from 'lucide-react';
 import seed from './data.json';
 import roomEmptyImage from './assets/foresteria-room-empty.png';
@@ -29,7 +29,7 @@ const PUBLIC_TABS = ['Pulpit', 'Zakupy', 'Inspiracje'];
 
 const NAV = [
   ['Pulpit', LayoutDashboard], ['Pomieszczenia', House], ['Zakupy', ShoppingBasket],
-  ['Wyposażenie', Ruler], ['Inspiracje', Images], ['Finanse', Wallet]
+  ['Wyposażenie', Ruler], ['Inspiracje', Images], ['Warianty', Layers], ['Finanse', Wallet]
 ];
 const ROOMS = [
   { name: 'Salon', icon: Sofa, description: 'Sofa, RTV, stolik i strefa dzienna' },
@@ -44,6 +44,14 @@ const SPREADSHEET_CATEGORIES = [
   'Elektryka – oświetlenie', 'Elektryka – osprzęt', 'Podłoga', 'Ściany i sufity',
   'Narzędzia i drobiazgi', 'RTV', 'Meble', 'Tekstylia i dodatki'
 ];
+
+const DESIGN_ROOMS = ['Salon', 'Sypialnia', 'Kuchnia', 'Łazienka', 'Hol', 'Balkon', 'Całe mieszkanie'];
+const DESIGN_CATEGORIES = [
+  'Sofy i fotele', 'Stoły i stoliki', 'Krzesła', 'Łóżka i materace',
+  'Szafy i komody', 'Regały i półki', 'Oświetlenie', 'Dywany i tekstylia',
+  'Dekoracje i dodatki', 'Meble kuchenne', 'Meble łazienkowe', 'Inne'
+];
+const DESIGN_UNITS = ['szt.', 'kpl.', 'para', 'm', 'm²', 'zestaw'];
 
 const PALETTE = [
   { name: 'Zieleń leśna', hex: '#2F4B3A', share: '10%', usage: 'Fronty dolne kuchni, sofa, ściana akcentowa, tekstylia.' },
@@ -117,6 +125,16 @@ function App() {
   const [galleryLoading, setGalleryLoading] = useState(false);
   const [galleryUploading, setGalleryUploading] = useState(false);
   const [galleryError, setGalleryError] = useState('');
+  const [designScenarios, setDesignScenarios] = useState([]);
+  const [designOptions, setDesignOptions] = useState([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
+  const [scenarioEditor, setScenarioEditor] = useState(null);
+  const [designOptionEditor, setDesignOptionEditor] = useState(null);
+  const [variantsBusy, setVariantsBusy] = useState(false);
+  const [variantsError, setVariantsError] = useState('');
+  const [variantSearch, setVariantSearch] = useState('');
+  const [variantRoomFilter, setVariantRoomFilter] = useState('Wszystkie');
+  const [variantCategoryFilter, setVariantCategoryFilter] = useState('Wszystkie');
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
@@ -216,6 +234,32 @@ function App() {
     if (!quiet) setDataBusy(false);
   }, [notify, admin]);
 
+  const loadDesignData = useCallback(async (quiet = false) => {
+    if (!supabase || !admin) {
+      setDesignScenarios([]);
+      setDesignOptions([]);
+      setSelectedScenarioId(null);
+      return;
+    }
+    if (!quiet) setVariantsBusy(true);
+    const [scenarioResult, optionResult] = await Promise.all([
+      supabase.from('furniture_scenarios').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
+      supabase.from('furniture_options').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+    ]);
+    if (scenarioResult.error || optionResult.error) {
+      const message = scenarioResult.error ? cleanError(scenarioResult.error) : cleanError(optionResult.error);
+      setVariantsError(`Nie udało się wczytać arkusza wariantów: ${message}. Sprawdź, czy wykonano furniture_variants_setup.sql.`);
+      if (!quiet) notify('error', `Arkusz wariantów: ${message}`);
+    } else {
+      const scenarioRows = scenarioResult.data || [];
+      setDesignScenarios(scenarioRows);
+      setDesignOptions(optionResult.data || []);
+      setSelectedScenarioId(current => current && scenarioRows.some(row => row.id === current) ? current : (scenarioRows[0]?.id || null));
+      setVariantsError('');
+    }
+    if (!quiet) setVariantsBusy(false);
+  }, [admin, notify]);
+
   useEffect(() => {
     if (!supabase) return undefined;
     let alive = true;
@@ -274,6 +318,7 @@ function App() {
 
   useEffect(() => { loadData(); }, [loadData]);
   useEffect(() => { if (tab === 'Inspiracje') loadGallery(); }, [tab, loadGallery]);
+  useEffect(() => { if (tab === 'Warianty' && admin) loadDesignData(); }, [tab, admin, loadDesignData]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -283,11 +328,13 @@ function App() {
     if (admin) {
       channel = channel
         .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => loadData(true))
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true));
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'furniture_scenarios' }, () => loadDesignData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'furniture_options' }, () => loadDesignData(true));
     }
     channel.subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [loadData, admin]);
+  }, [loadData, loadDesignData, admin]);
 
   const includedTotal = useMemo(() => purchases.filter(x => x.include_in_budget !== false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
   const optionalTotal = useMemo(() => purchases.filter(x => x.include_in_budget === false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
@@ -304,6 +351,13 @@ function App() {
     return Object.entries(groups).sort((a, b) => b[1] - a[1]);
   }, [purchases]);
   const categories = useMemo(() => ['Wszystkie', ...Array.from(new Set(purchases.map(x => x.category).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pl'))], [purchases]);
+  const selectedScenario = useMemo(() => designScenarios.find(item => item.id === selectedScenarioId) || null, [designScenarios, selectedScenarioId]);
+  const selectedDesignOptions = useMemo(() => designOptions.filter(item => item.scenario_id === selectedScenarioId), [designOptions, selectedScenarioId]);
+  const scenarioTotals = useMemo(() => designScenarios.map(scenario => {
+    const options = designOptions.filter(item => item.scenario_id === scenario.id);
+    const total = options.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+    return { id: scenario.id, total, count: options.length };
+  }), [designScenarios, designOptions]);
 
   const filteredPurchases = useMemo(() => purchases.filter(item => {
     if (tab === 'Pomieszczenia') {
@@ -566,6 +620,102 @@ function App() {
     setSettings(prev => ({ ...prev, ...data })); setSettingsEditor(false); notify('success', 'Zapisano ustawienia projektu.');
   }
 
+  async function saveScenario(event) {
+    event.preventDefault();
+    if (!admin || !supabase || !scenarioEditor) return;
+    const payload = {
+      name: String(scenarioEditor.name || '').trim(),
+      description: String(scenarioEditor.description || '').trim() || null,
+      updated_at: new Date().toISOString()
+    };
+    if (!payload.name) { notify('warning', 'Wpisz nazwę wariantu.'); return; }
+    setSaving(true);
+    const result = scenarioEditor.id
+      ? await supabase.from('furniture_scenarios').update(payload).eq('id', scenarioEditor.id).select().single()
+      : await supabase.from('furniture_scenarios').insert({ ...payload, sort_order: designScenarios.length }).select().single();
+    setSaving(false);
+    if (result.error) { notify('error', `Nie zapisano wariantu: ${cleanError(result.error)}`); return; }
+    setDesignScenarios(list => scenarioEditor.id ? list.map(row => row.id === scenarioEditor.id ? result.data : row) : [...list, result.data]);
+    setSelectedScenarioId(result.data.id);
+    setScenarioEditor(null);
+    notify('success', scenarioEditor.id ? 'Zapisano zmiany wariantu.' : 'Utworzono nowy wariant.');
+  }
+
+  async function deleteScenario(scenario) {
+    if (!admin || !supabase || !scenario?.id) return;
+    if (!window.confirm(`Usunąć wariant „${scenario.name}” wraz ze wszystkimi jego propozycjami?`)) return;
+    const { error } = await supabase.from('furniture_scenarios').delete().eq('id', scenario.id);
+    if (error) { notify('error', `Nie usunięto wariantu: ${cleanError(error)}`); return; }
+    const remaining = designScenarios.filter(row => row.id !== scenario.id);
+    setDesignScenarios(remaining);
+    setDesignOptions(list => list.filter(row => row.scenario_id !== scenario.id));
+    if (selectedScenarioId === scenario.id) setSelectedScenarioId(remaining[0]?.id || null);
+    notify('success', 'Usunięto wariant i jego propozycje.');
+  }
+
+  async function duplicateScenario(scenario) {
+    if (!admin || !supabase || !scenario?.id) return;
+    setSaving(true);
+    const created = await supabase.from('furniture_scenarios').insert({
+      name: `${scenario.name} — kopia`, description: scenario.description || null, sort_order: designScenarios.length, updated_at: new Date().toISOString()
+    }).select().single();
+    if (created.error) { setSaving(false); notify('error', `Nie skopiowano wariantu: ${cleanError(created.error)}`); return; }
+    const sourceOptions = designOptions.filter(item => item.scenario_id === scenario.id);
+    if (sourceOptions.length) {
+      const copies = sourceOptions.map(({ name, category, room, quantity, unit, unit_price, link, notes, sort_order }) => ({
+        scenario_id: created.data.id, name, category, room, quantity, unit, unit_price, link, notes, sort_order
+      }));
+      const copied = await supabase.from('furniture_options').insert(copies).select();
+      if (copied.error) {
+        await supabase.from('furniture_scenarios').delete().eq('id', created.data.id);
+        setSaving(false); notify('error', `Wariant utworzono, ale nie udało się skopiować pozycji: ${cleanError(copied.error)}. Wariant został wycofany.`); return;
+      }
+      setDesignOptions(list => [...list, ...(copied.data || [])]);
+    }
+    setSaving(false);
+    setDesignScenarios(list => [...list, created.data]);
+    setSelectedScenarioId(created.data.id);
+    notify('success', 'Skopiowano wariant wraz z jego propozycjami. Teraz możesz zmieniać ceny i wyposażenie niezależnie.');
+  }
+
+  async function saveDesignOption(event) {
+    event.preventDefault();
+    if (!admin || !supabase || !selectedScenarioId || !designOptionEditor) return;
+    const edit = designOptionEditor;
+    let productLink;
+    try { productLink = normalizeProductLink(edit.link); }
+    catch (error) { notify('error', error.message); return; }
+    const payload = {
+      scenario_id: selectedScenarioId, name: String(edit.name || '').trim(),
+      category: edit.category || DESIGN_CATEGORIES[0], room: edit.room || 'Salon',
+      quantity: Math.max(0, Number(edit.quantity || 0)), unit: edit.unit || 'szt.',
+      unit_price: Math.max(0, Number(edit.unit_price || 0)), link: productLink,
+      notes: String(edit.notes || '').trim() || null, updated_at: new Date().toISOString()
+    };
+    if (!payload.name) { notify('warning', 'Wpisz nazwę mebla lub dodatku.'); return; }
+    setSaving(true);
+    const result = edit.id
+      ? await supabase.from('furniture_options').update(payload).eq('id', edit.id).select().single()
+      : await supabase.from('furniture_options').insert({ ...payload, sort_order: selectedDesignOptions.length }).select().single();
+    setSaving(false);
+    if (result.error) { notify('error', `Nie zapisano propozycji: ${cleanError(result.error)}`); return; }
+    setDesignOptions(list => edit.id ? list.map(row => row.id === edit.id ? result.data : row) : [...list, result.data]);
+    setDesignOptionEditor(null);
+    notify('success', edit.id ? 'Zapisano zmiany propozycji.' : 'Dodano propozycję do wariantu.');
+  }
+
+  async function deleteDesignOption(option) {
+    if (!admin || !supabase || !option?.id) return;
+    if (!window.confirm(`Usunąć propozycję „${option.name}”?`)) return;
+    const { error } = await supabase.from('furniture_options').delete().eq('id', option.id);
+    if (error) { notify('error', `Nie usunięto propozycji: ${cleanError(error)}`); return; }
+    setDesignOptions(list => list.filter(row => row.id !== option.id));
+    notify('success', 'Usunięto propozycję.');
+  }
+
+  const openNewScenario = () => setScenarioEditor({ name: `Wariant ${designScenarios.length + 1}`, description: '' });
+  const openNewDesignOption = () => setDesignOptionEditor({ name: '', category: DESIGN_CATEGORIES[0], room: 'Salon', quantity: 1, unit: 'szt.', unit_price: 0, link: '', notes: '' });
+
   const openNewPurchase = () => setPurchaseEditor({ name: '', category: 'Inne', source_group: 'Własne', room: 'Całe mieszkanie', quantity: 1, unit: 'szt.', unit_price: 0, vendor: '', price_source: '', style: '', link: '', notes: '', include_in_budget: true, purchased: false });
   const openNewInventory = () => setInventoryEditor({ name: '', room: 'Salon', dimensions: '', height: 'Do ustalenia', status: 'Do kupienia', price: 0, link: '', notes: '' });
 
@@ -600,6 +750,7 @@ function App() {
       {tab === 'Zakupy' && <PurchasesView items={filteredPurchases} categories={categories} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} purchaseFilter={purchaseFilter} setPurchaseFilter={setPurchaseFilter} search={search} setSearch={setSearch} admin={admin} onToggle={togglePurchased} onEdit={setPurchaseEditor} onAdd={openNewPurchase} onDelete={deletePurchase}/>}
       {tab === 'Wyposażenie' && admin && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
       {tab === 'Inspiracje' && <Inspirations admin={admin} photos={galleryPhotos} loading={galleryLoading} uploading={galleryUploading} error={galleryError} onUpload={uploadGalleryFiles} onDelete={deleteGalleryPhoto} onReload={() => loadGallery()}/>}
+      {tab === 'Warianty' && admin && <FurnitureVariantsView scenarios={designScenarios} scenarioTotals={scenarioTotals} selectedScenario={selectedScenario} selectedScenarioId={selectedScenarioId} setSelectedScenarioId={setSelectedScenarioId} options={selectedDesignOptions} loading={variantsBusy} error={variantsError} search={variantSearch} setSearch={setVariantSearch} roomFilter={variantRoomFilter} setRoomFilter={setVariantRoomFilter} categoryFilter={variantCategoryFilter} setCategoryFilter={setVariantCategoryFilter} onNewScenario={openNewScenario} onEditScenario={scenario => setScenarioEditor({ ...scenario })} onDeleteScenario={deleteScenario} onDuplicateScenario={duplicateScenario} onAddOption={openNewDesignOption} onEditOption={option => setDesignOptionEditor({ ...option })} onDeleteOption={deleteDesignOption} onReload={() => loadDesignData()}/> }
       {tab === 'Finanse' && admin && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
 
       <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
@@ -620,6 +771,8 @@ function App() {
     {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy}/> }
     {inventoryEditor && <InventoryModal item={inventoryEditor} setItem={setInventoryEditor} onSubmit={saveInventory} onClose={() => setInventoryEditor(null)} busy={saving}/>}
     {settingsEditor && <SettingsModal settings={settings} setSettings={setSettings} onSubmit={saveSettings} onClose={() => setSettingsEditor(false)} busy={saving}/>}
+    {scenarioEditor && <ScenarioModal scenario={scenarioEditor} setScenario={setScenarioEditor} onSubmit={saveScenario} onClose={() => setScenarioEditor(null)} busy={saving}/>}
+    {designOptionEditor && <DesignOptionModal item={designOptionEditor} setItem={setDesignOptionEditor} onSubmit={saveDesignOption} onClose={() => setDesignOptionEditor(null)} busy={saving}/>}
   </div>;
 }
 
@@ -805,6 +958,88 @@ function Inspirations({ admin, photos, loading, uploading, error, onUpload, onDe
     <div className="palette-grid">{PALETTE.map(color => <article className="palette-card" key={color.hex}><div className="swatch" style={{ background: color.hex }}/><div><b>{color.name}</b><code>{color.hex}</code><span>{color.share}</span><p>{color.usage}</p></div></article>)}</div>
     <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li></ul></div>
   </div>;
+}
+
+function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, selectedScenarioId, setSelectedScenarioId, options, loading, error, search, setSearch, roomFilter, setRoomFilter, categoryFilter, setCategoryFilter, onNewScenario, onEditScenario, onDeleteScenario, onDuplicateScenario, onAddOption, onEditOption, onDeleteOption, onReload }) {
+  const total = options.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+  const filtered = options.filter(item => {
+    const text = `${item.name || ''} ${item.category || ''} ${item.room || ''} ${item.notes || ''}`.toLowerCase();
+    return (!search || text.includes(search.toLowerCase()))
+      && (roomFilter === 'Wszystkie' || item.room === roomFilter)
+      && (categoryFilter === 'Wszystkie' || item.category === categoryFilter);
+  });
+  const totalsById = Object.fromEntries(scenarioTotals.map(item => [item.id, item]));
+  return <div className="page-content variants-page">
+    <SectionHeading eyebrow="OSOBNY ARKUSZ · POZA GŁÓWNYM BUDŻETEM" title="Meble i dodatki — warianty">
+      <button className="primary-btn" onClick={onNewScenario}><Plus size={15}/> Nowy wariant</button>
+    </SectionHeading>
+    <div className="variants-intro panel">
+      <div><div className="eyebrow">PORÓWNUJ, NIE DECYDUJ OD RAZU</div><h3>Znajdź złoty środek.</h3><p>Twórz osobne zestawy mebli i dodatków — np. ekonomiczny, optymalny i premium. Każdy wariant ma własną listę oraz własną sumę. Te kwoty nie są doliczane do głównego budżetu zakupów.</p></div>
+      <div className="variants-intro-mark"><Layers size={38}/><span>PLAN / COMPARE</span></div>
+    </div>
+    {error && <div className="variants-error" role="alert"><AlertTriangle size={15}/>{error}<button className="link-btn" onClick={onReload}>Spróbuj ponownie</button></div>}
+    {loading && <div className="variants-loading"><RefreshCw className="spin" size={16}/> Wczytuję warianty…</div>}
+    {!loading && scenarios.length === 0 && <div className="variants-empty panel"><div className="variants-empty-icon"><Layers size={26}/></div><div className="eyebrow">TWÓJ PIERWSZY ZESTAW</div><h3>Arkusz jest pusty — tak miało być.</h3><p>Utwórz pierwszy wariant, a następnie dodawaj do niego meble i dodatki. Możesz przygotować kilka niezależnych propozycji i porównać ich koszty.</p><button className="primary-btn" onClick={onNewScenario}><Plus size={15}/> Utwórz pierwszy wariant</button></div>}
+    {scenarios.length > 0 && <>
+      <div className="variants-section-heading"><div><div className="eyebrow">TWOJE ZESTAWY</div><h3>Porównanie wariantów</h3></div><span>{scenarios.length} {scenarios.length === 1 ? 'wariant' : 'warianty'}</span></div>
+      <div className="variant-scenario-grid">{scenarios.map(scenario => {
+        const summary = totalsById[scenario.id] || { total: 0, count: 0 };
+        return <button type="button" className={`variant-scenario-card ${selectedScenarioId === scenario.id ? 'selected' : ''}`} key={scenario.id} onClick={() => setSelectedScenarioId(scenario.id)}>
+          <span className="variant-card-top"><span>{scenario.name}</span>{selectedScenarioId === scenario.id && <CheckCircle2 size={16}/>}</span>
+          <strong>{currency(summary.total)}</strong>
+          <small>{summary.count} {summary.count === 1 ? 'propozycja' : 'propozycji'}</small>
+        </button>;
+      })}</div>
+      {selectedScenario && <>
+        <div className="variant-detail-head">
+          <div><div className="eyebrow">AKTUALNIE WYBRANY ZESTAW</div><h3>{selectedScenario.name}</h3>{selectedScenario.description && <p>{selectedScenario.description}</p>}</div>
+          <div className="variant-detail-actions"><button className="outline-btn" onClick={() => onEditScenario(selectedScenario)}><Pencil size={14}/> Edytuj nazwę</button><button className="outline-btn" onClick={() => onDuplicateScenario(selectedScenario)}><Copy size={14}/> Kopiuj wariant</button><button className="icon-btn danger-icon" title="Usuń wariant" onClick={() => onDeleteScenario(selectedScenario)}><Trash2 size={15}/></button></div>
+        </div>
+        <div className="variant-total-panel"><div><span className="eyebrow">SUMA TEGO WARIANTU</span><strong>{currency(total)}</strong><small>{options.length} pozycji · suma liczona tylko w tym arkuszu</small></div><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj mebel lub dodatek</button></div>
+        <div className="variants-filter-panel">
+          <div className="search-box"><Search size={15}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Szukaj w tym wariancie…"/></div>
+          <div className="select-box"><House size={14}/><select value={roomFilter} onChange={event => setRoomFilter(event.target.value)}><option>Wszystkie</option>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></div>
+          <div className="select-box"><SlidersHorizontal size={14}/><select value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)}><option>Wszystkie</option>{DESIGN_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></div>
+        </div>
+        {options.length === 0 ? <div className="variants-empty compact panel"><b>Ten wariant nie ma jeszcze pozycji.</b><span>Dodaj pierwszą propozycję mebla lub dodatku.</span><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj pozycję</button></div> : filtered.length === 0 ? <div className="empty-state">Brak pozycji dla wybranych filtrów.</div> : <div className="variant-option-list">{filtered.map(item => {
+          const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
+          return <article className="variant-option-row" key={item.id}>
+            <div className="variant-option-main"><div className="variant-option-tags"><span>{item.room}</span><span>{item.category}</span></div><b>{item.name}</b>{item.notes && <small>{item.notes}</small>}{item.link && <a className="table-link" href={item.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12}/> Otwórz produkt</a>}</div>
+            <div className="variant-option-quantity"><span>Ilość</span><b>{number(item.quantity)} {item.unit || 'szt.'}</b></div>
+            <div className="variant-option-unit"><span>Cena / szt.</span><b>{currency(item.unit_price)}</b></div>
+            <div className="variant-option-total"><span>Wartość</span><b>{currency(lineTotal)}</b></div>
+            <div className="variant-option-actions"><button className="icon-btn" title="Edytuj" onClick={() => onEditOption(item)}><Pencil size={14}/></button><button className="icon-btn danger-icon" title="Usuń" onClick={() => onDeleteOption(item)}><Trash2 size={14}/></button></div>
+          </article>;
+        })}</div>}
+        <div className="variants-bottom-note"><Lock size={13}/> Ten arkusz jest prywatny. Jego suma nie wpływa na główną listę zakupów, pulpit ani zakładkę Finanse.</div>
+      </>}
+    </>}
+  </div>;
+}
+
+function ScenarioModal({ scenario, setScenario, onSubmit, onClose, busy }) {
+  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><form className="modal" onSubmit={onSubmit} onClick={event => event.stopPropagation()}>
+    <button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">PORÓWNANIE ZESTAWÓW</div><h2>{scenario.id ? 'Edytuj wariant' : 'Nowy wariant'}</h2>
+    <label>Nazwa wariantu<input autoFocus maxLength={70} value={scenario.name || ''} onChange={event => setScenario({ ...scenario, name: event.target.value })} placeholder="np. Ekonomiczny, Optymalny, Premium" required/></label>
+    <label>Opis / założenie<textarea value={scenario.description || ''} onChange={event => setScenario({ ...scenario, description: event.target.value })} placeholder="np. naturalne drewno, prostsze fronty, budżet do 12 tys. zł"/></label>
+    <button className="primary-btn full" disabled={busy}><Save size={15}/>{busy ? 'Zapisywanie…' : 'Zapisz wariant'}</button>
+  </form></div>;
+}
+
+function DesignOptionModal({ item, setItem, onSubmit, onClose, busy }) {
+  const update = (key, value) => setItem(current => ({ ...current, [key]: value }));
+  const field = (label, key, type = 'text') => <label>{label}<input type={type} step={type === 'number' ? '0.01' : undefined} min={type === 'number' ? '0' : undefined} value={item[key] ?? ''} onChange={event => update(key, type === 'number' ? Number(event.target.value) : event.target.value)}/></label>;
+  const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
+  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><form className="modal wide-modal" onSubmit={onSubmit} onClick={event => event.stopPropagation()}>
+    <button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">MEBLE I DODATKI / PROPOZYCJA</div><h2>{item.id ? 'Edytuj propozycję' : 'Dodaj propozycję'}</h2>
+    {field('Nazwa produktu / mebla','name')}
+    <div className="form-two"><label>Pomieszczenie<select value={item.room || 'Salon'} onChange={event => update('room', event.target.value)}>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></label><label>Kategoria<select value={item.category || DESIGN_CATEGORIES[0]} onChange={event => update('category', event.target.value)}>{DESIGN_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label></div>
+    <div className="form-three">{field('Ilość','quantity','number')}<label>Jednostka<select value={item.unit || 'szt.'} onChange={event => update('unit', event.target.value)}>{DESIGN_UNITS.map(unit => <option key={unit}>{unit}</option>)}</select></label>{field('Cena za jednostkę (zł)','unit_price','number')}</div>
+    <label>Link do produktu<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={event => update('link', event.target.value)}/></label>
+    <label>Uwagi / materiał / kolor / alternatywa<textarea value={item.notes || ''} onChange={event => update('notes', event.target.value)} placeholder="np. fornir orzechowy, tkanina łatwoczyszcząca…"/></label>
+    <div className="modal-total"><span>Wartość tej propozycji</span><b>{currency(lineTotal)}</b></div>
+    <button className="primary-btn full" disabled={busy}><Save size={15}/>{busy ? 'Zapisywanie…' : 'Zapisz propozycję'}</button>
+  </form></div>;
 }
 
 function PurchaseModal({ item, setItem, onSubmit, onClose, busy, onLookup, lookupBusy }) {
