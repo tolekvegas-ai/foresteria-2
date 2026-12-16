@@ -90,3 +90,37 @@
 .variants-loading{display:flex;align-items:center;gap:8px;padding:15px 0;color:#68765f;font-size:10px}
 @media(max-width:900px){.variant-option-row{grid-template-columns:minmax(160px,1fr) repeat(3,minmax(75px,auto));}.variant-option-actions{grid-column:1/-1;justify-content:flex-end}.variant-detail-head{flex-direction:column}.variant-detail-actions{justify-content:flex-start}}
 @media(max-width:620px){.variants-intro{padding:18px;gap:12px}.variants-intro-mark{width:66px;height:66px}.variants-intro-mark svg{width:25px}.variants-intro-mark span{display:none}.variants-intro h3{font-size:22px}.variant-scenario-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.variant-scenario-card{min-height:100px;padding:12px}.variant-scenario-card strong{font-size:18px}.variant-total-panel{align-items:flex-start;flex-direction:column;padding:17px}.variant-total-panel .primary-btn{width:100%;justify-content:center}.variants-filter-panel{align-items:stretch}.variants-filter-panel .search-box,.variants-filter-panel .select-box{flex:1 1 100%;min-width:0}.variant-option-row{grid-template-columns:1fr 1fr;gap:10px;padding:13px}.variant-option-main{grid-column:1/-1}.variant-option-total{align-items:flex-end}.variant-option-actions{grid-column:1/-1;border-top:1px solid var(--line);padding-top:7px}.variant-detail-actions{width:100%}.variant-detail-actions .outline-btn{flex:1;justify-content:center;font-size:9px}.variants-empty{padding:22px}}
+
+
+/* Status zakupienia w arkuszu wariantow. Zakupione pozycje sa zielone i przesuwane na dol listy. */
+.variant-option-row.is-purchased{background:#edf4e9;border-color:#c7d8c0;box-shadow:inset 3px 0 0 #63825b}
+.variant-option-row.is-purchased .variant-option-main>b{color:#344f35}
+.variant-option-row.is-purchased .variant-option-total>b{color:#3f7043}
+.variant-purchased-toggle{display:inline-flex;align-items:center;gap:7px;min-height:25px;padding:3px 8px;border:1px solid #d9ded2;border-radius:4px;background:#f8f8f3;color:#697365;font-size:9px;cursor:pointer;user-select:none}
+.variant-purchased-toggle input{width:14px;height:14px;margin:0;accent-color:#5f8057;cursor:pointer}
+.variant-purchased-toggle.checked{background:#dcebd7;border-color:#b9d1b2;color:#3e6840;font-weight:700}
+.variant-purchased-toggle input:disabled{cursor:wait;opacity:.65}
+
+/* Miniaturki produktów pobierane z metadanych kart produktowych. */
+.product-thumbnail{display:inline-flex;align-items:center;justify-content:center;flex:0 0 74px;width:74px;height:74px;overflow:hidden;border:1px solid var(--line);border-radius:5px;background:#f0eee7;text-decoration:none}
+.product-thumbnail img{display:block;width:100%;height:100%;object-fit:contain;background:#fff}
+.product-thumbnail-preview{width:88px;height:88px;flex-basis:88px}
+.product-link-field{margin:8px 0 12px}
+.product-link-field>label{margin:12px 0 7px}
+.product-preview-button{width:100%;justify-content:center;margin:0 0 5px}
+.product-preview-message{font-size:9px;line-height:1.5;padding:7px 9px;border-radius:4px;margin:6px 0}
+.product-preview-message.success{background:#e8efe3;color:#4f6848;border:1px solid #d2e0c9}
+.product-preview-message.error{background:#f8e9e4;color:#944b3b;border:1px solid #edcec3}
+.product-preview-result{display:flex;align-items:center;gap:10px;padding:9px;background:#f2f1e9;border:1px solid var(--line);border-radius:4px;margin:7px 0}
+.product-preview-result>span{flex:1;font-size:9px;color:#66715f;line-height:1.5}
+.product-preview-result .link-btn{width:auto;margin:0;padding:5px 7px;white-space:nowrap}
+.purchase-row .product-thumbnail{margin-right:1px}
+.variant-option-titleline{display:flex;align-items:center;gap:10px;min-width:0}
+.variant-option-titleline>b{min-width:0;flex:1}
+.variant-option-titleline .product-thumbnail{width:66px;height:66px;flex-basis:66px}
+@media(max-width:760px){
+  .purchase-row .product-thumbnail{width:58px;height:58px;flex-basis:58px}
+  .variant-option-titleline .product-thumbnail{width:58px;height:58px;flex-basis:58px}
+  .product-preview-result{align-items:flex-start;flex-wrap:wrap}
+  .product-preview-result>span{min-width:130px}
+}

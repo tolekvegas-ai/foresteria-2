@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import {
@@ -84,6 +84,17 @@ function normalizeProductLink(value) {
   return parsed.href;
 }
 
+function normalizeThumbnailUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error('Adres miniaturki jest nieprawidłowy.'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname.includes('.') || parsed.username || parsed.password) {
+    throw new Error('Miniaturka musi prowadzić do bezpiecznego adresu HTTP lub HTTPS.');
+  }
+  return parsed.href;
+}
+
 function friendlyAuthError(error) {
   const message = cleanError(error).toLowerCase();
   if (message.includes('invalid login credentials')) return 'Nieprawidłowy e-mail lub hasło. Sprawdź konto w Supabase → Authentication → Users. Możesz też użyć opcji „Ustaw nowe hasło”.';
@@ -135,6 +146,7 @@ function App() {
   const [variantSearch, setVariantSearch] = useState('');
   const [variantRoomFilter, setVariantRoomFilter] = useState('Wszystkie');
   const [variantCategoryFilter, setVariantCategoryFilter] = useState('Wszystkie');
+  const [optionPurchaseSavingId, setOptionPurchaseSavingId] = useState(null);
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
@@ -355,8 +367,9 @@ function App() {
   const selectedDesignOptions = useMemo(() => designOptions.filter(item => item.scenario_id === selectedScenarioId), [designOptions, selectedScenarioId]);
   const scenarioTotals = useMemo(() => designScenarios.map(scenario => {
     const options = designOptions.filter(item => item.scenario_id === scenario.id);
-    const total = options.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
-    return { id: scenario.id, total, count: options.length };
+    const purchasedOptions = options.filter(item => item.purchased === true);
+    const total = purchasedOptions.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+    return { id: scenario.id, total, count: options.length, purchasedCount: purchasedOptions.length };
   }), [designScenarios, designOptions]);
 
   const filteredPurchases = useMemo(() => purchases.filter(item => {
@@ -454,13 +467,17 @@ function App() {
     const quantity = Number(edit.quantity || 0);
     const unitPrice = Number(edit.unit_price || 0);
     let productLink;
-    try { productLink = normalizeProductLink(edit.link); }
-    catch (error) { setSaving(false); notify('error', error.message); return; }
+    let thumbnailUrl;
+    try {
+      productLink = normalizeProductLink(edit.link);
+      thumbnailUrl = normalizeThumbnailUrl(edit.thumbnail_url);
+    } catch (error) { setSaving(false); notify('error', error.message); return; }
     const payload = {
       name: edit.name.trim(), category: edit.category || 'Inne', source_group: edit.source_group || 'Własne',
       room: edit.room || null, quantity, unit: edit.unit || 'szt.', unit_price: unitPrice,
       price: Math.round(quantity * unitPrice * 100) / 100, vendor: edit.vendor || null,
       price_source: edit.price_source || null, style: edit.style || null, link: productLink,
+      thumbnail_url: thumbnailUrl,
       notes: edit.notes || null, include_in_budget: edit.include_in_budget !== false,
       purchased: !!edit.purchased, updated_at: new Date().toISOString()
     };
@@ -512,6 +529,25 @@ function App() {
     } finally {
       setProductLookupBusy(false);
     }
+  }
+
+  async function previewProduct(link) {
+    if (!admin || !session?.access_token) throw new Error('Zaloguj się jako administrator, aby pobrać miniaturkę.');
+    const productLink = normalizeProductLink(link);
+    if (!productLink) throw new Error('Najpierw wklej link do produktu.');
+    const response = await fetch('/api/product-preview', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${session.access_token}`
+      },
+      body: JSON.stringify({ url: productLink })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok || !result.image_url) {
+      throw new Error(result.error || `Nie udało się pobrać miniaturki (HTTP ${response.status}).`);
+    }
+    return result;
   }
 
   async function deletePurchase(item) {
@@ -662,8 +698,8 @@ function App() {
     if (created.error) { setSaving(false); notify('error', `Nie skopiowano wariantu: ${cleanError(created.error)}`); return; }
     const sourceOptions = designOptions.filter(item => item.scenario_id === scenario.id);
     if (sourceOptions.length) {
-      const copies = sourceOptions.map(({ name, category, room, quantity, unit, unit_price, link, notes, sort_order }) => ({
-        scenario_id: created.data.id, name, category, room, quantity, unit, unit_price, link, notes, sort_order
+      const copies = sourceOptions.map(({ name, category, room, quantity, unit, unit_price, link, thumbnail_url, notes, sort_order }) => ({
+        scenario_id: created.data.id, name, category, room, quantity, unit, unit_price, link, thumbnail_url, notes, sort_order
       }));
       const copied = await supabase.from('furniture_options').insert(copies).select();
       if (copied.error) {
@@ -683,13 +719,17 @@ function App() {
     if (!admin || !supabase || !selectedScenarioId || !designOptionEditor) return;
     const edit = designOptionEditor;
     let productLink;
-    try { productLink = normalizeProductLink(edit.link); }
-    catch (error) { notify('error', error.message); return; }
+    let thumbnailUrl;
+    try {
+      productLink = normalizeProductLink(edit.link);
+      thumbnailUrl = normalizeThumbnailUrl(edit.thumbnail_url);
+    } catch (error) { notify('error', error.message); return; }
     const payload = {
       scenario_id: selectedScenarioId, name: String(edit.name || '').trim(),
       category: edit.category || DESIGN_CATEGORIES[0], room: edit.room || 'Salon',
       quantity: Math.max(0, Number(edit.quantity || 0)), unit: edit.unit || 'szt.',
       unit_price: Math.max(0, Number(edit.unit_price || 0)), link: productLink,
+      thumbnail_url: thumbnailUrl,
       notes: String(edit.notes || '').trim() || null, updated_at: new Date().toISOString()
     };
     if (!payload.name) { notify('warning', 'Wpisz nazwę mebla lub dodatku.'); return; }
@@ -713,10 +753,25 @@ function App() {
     notify('success', 'Usunięto propozycję.');
   }
 
-  const openNewScenario = () => setScenarioEditor({ name: `Wariant ${designScenarios.length + 1}`, description: '' });
-  const openNewDesignOption = () => setDesignOptionEditor({ name: '', category: DESIGN_CATEGORIES[0], room: 'Salon', quantity: 1, unit: 'szt.', unit_price: 0, link: '', notes: '' });
+  async function toggleDesignOptionPurchased(option, purchased) {
+    if (!admin || !supabase || !option?.id || optionPurchaseSavingId) return;
+    setOptionPurchaseSavingId(option.id);
+    const { error } = await supabase.from('furniture_options')
+      .update({ purchased: Boolean(purchased), updated_at: new Date().toISOString() })
+      .eq('id', option.id);
+    setOptionPurchaseSavingId(null);
+    if (error) {
+      notify('error', `Nie udało się zmienić statusu zakupu: ${cleanError(error)}`);
+      return;
+    }
+    setDesignOptions(list => list.map(row => row.id === option.id ? { ...row, purchased: Boolean(purchased) } : row));
+    notify('success', purchased ? 'Oznaczono jako zakupione. Pozycja została doliczona do wydatków.' : 'Cofnięto zakup. Pozycja została wyłączona z wydatków.');
+  }
 
-  const openNewPurchase = () => setPurchaseEditor({ name: '', category: 'Inne', source_group: 'Własne', room: 'Całe mieszkanie', quantity: 1, unit: 'szt.', unit_price: 0, vendor: '', price_source: '', style: '', link: '', notes: '', include_in_budget: true, purchased: false });
+  const openNewScenario = () => setScenarioEditor({ name: `Wariant ${designScenarios.length + 1}`, description: '' });
+  const openNewDesignOption = () => setDesignOptionEditor({ name: '', category: DESIGN_CATEGORIES[0], room: 'Salon', quantity: 1, unit: 'szt.', unit_price: 0, link: '', thumbnail_url: '', notes: '' });
+
+  const openNewPurchase = () => setPurchaseEditor({ name: '', category: 'Inne', source_group: 'Własne', room: 'Całe mieszkanie', quantity: 1, unit: 'szt.', unit_price: 0, vendor: '', price_source: '', style: '', link: '', thumbnail_url: '', notes: '', include_in_budget: true, purchased: false });
   const openNewInventory = () => setInventoryEditor({ name: '', room: 'Salon', dimensions: '', height: 'Do ustalenia', status: 'Do kupienia', price: 0, link: '', notes: '' });
 
   return <div className="app-shell">
@@ -750,7 +805,7 @@ function App() {
       {tab === 'Zakupy' && <PurchasesView items={filteredPurchases} categories={categories} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} purchaseFilter={purchaseFilter} setPurchaseFilter={setPurchaseFilter} search={search} setSearch={setSearch} admin={admin} onToggle={togglePurchased} onEdit={setPurchaseEditor} onAdd={openNewPurchase} onDelete={deletePurchase}/>}
       {tab === 'Wyposażenie' && admin && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
       {tab === 'Inspiracje' && <Inspirations admin={admin} photos={galleryPhotos} loading={galleryLoading} uploading={galleryUploading} error={galleryError} onUpload={uploadGalleryFiles} onDelete={deleteGalleryPhoto} onReload={() => loadGallery()}/>}
-      {tab === 'Warianty' && admin && <FurnitureVariantsView scenarios={designScenarios} scenarioTotals={scenarioTotals} selectedScenario={selectedScenario} selectedScenarioId={selectedScenarioId} setSelectedScenarioId={setSelectedScenarioId} options={selectedDesignOptions} loading={variantsBusy} error={variantsError} search={variantSearch} setSearch={setVariantSearch} roomFilter={variantRoomFilter} setRoomFilter={setVariantRoomFilter} categoryFilter={variantCategoryFilter} setCategoryFilter={setVariantCategoryFilter} onNewScenario={openNewScenario} onEditScenario={scenario => setScenarioEditor({ ...scenario })} onDeleteScenario={deleteScenario} onDuplicateScenario={duplicateScenario} onAddOption={openNewDesignOption} onEditOption={option => setDesignOptionEditor({ ...option })} onDeleteOption={deleteDesignOption} onReload={() => loadDesignData()}/> }
+      {tab === 'Warianty' && admin && <FurnitureVariantsView scenarios={designScenarios} scenarioTotals={scenarioTotals} selectedScenario={selectedScenario} selectedScenarioId={selectedScenarioId} setSelectedScenarioId={setSelectedScenarioId} options={selectedDesignOptions} loading={variantsBusy} error={variantsError} search={variantSearch} setSearch={setVariantSearch} roomFilter={variantRoomFilter} setRoomFilter={setVariantRoomFilter} categoryFilter={variantCategoryFilter} setCategoryFilter={setVariantCategoryFilter} onNewScenario={openNewScenario} onEditScenario={scenario => setScenarioEditor({ ...scenario })} onDeleteScenario={deleteScenario} onDuplicateScenario={duplicateScenario} onAddOption={openNewDesignOption} onEditOption={option => setDesignOptionEditor({ ...option })} onDeleteOption={deleteDesignOption} onTogglePurchased={toggleDesignOptionPurchased} purchaseSavingId={optionPurchaseSavingId} onReload={() => loadDesignData()}/> }
       {tab === 'Finanse' && admin && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
 
       <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
@@ -768,11 +823,11 @@ function App() {
       {!supabase && <div className="login-feedback bad">Brak połączenia z Supabase. Sprawdź zmienne środowiskowe w Netlify.</div>}
     </form></div>}
 
-    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy}/> }
+    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy} onPreview={previewProduct}/> }
     {inventoryEditor && <InventoryModal item={inventoryEditor} setItem={setInventoryEditor} onSubmit={saveInventory} onClose={() => setInventoryEditor(null)} busy={saving}/>}
     {settingsEditor && <SettingsModal settings={settings} setSettings={setSettings} onSubmit={saveSettings} onClose={() => setSettingsEditor(false)} busy={saving}/>}
     {scenarioEditor && <ScenarioModal scenario={scenarioEditor} setScenario={setScenarioEditor} onSubmit={saveScenario} onClose={() => setScenarioEditor(null)} busy={saving}/>}
-    {designOptionEditor && <DesignOptionModal item={designOptionEditor} setItem={setDesignOptionEditor} onSubmit={saveDesignOption} onClose={() => setDesignOptionEditor(null)} busy={saving}/>}
+    {designOptionEditor && <DesignOptionModal item={designOptionEditor} setItem={setDesignOptionEditor} onSubmit={saveDesignOption} onClose={() => setDesignOptionEditor(null)} busy={saving} onPreview={previewProduct}/>}
   </div>;
 }
 
@@ -851,6 +906,7 @@ function PurchasesView({ items, categories, categoryFilter, setCategoryFilter, p
 function PurchaseRows({ items, admin, onToggle, onEdit, onDelete }) {
   return <div className="purchase-list">{items.map(item => <article className={`purchase-row ${item.purchased ? 'purchased' : ''}`} key={item.id || item.source_key}>
     <button className={`purchase-check ${item.purchased ? 'checked' : ''}`} onClick={() => onToggle(item)} disabled={!admin} title={admin ? 'Zmień status zakupu' : 'Dostępne po zalogowaniu jako administrator'}>{item.purchased && <Check size={14}/>}</button>
+    <ProductThumbnail src={item.thumbnail_url} name={item.name}/>
     <div className="purchase-info"><div className="purchase-meta"><span>{item.category}</span>{item.include_in_budget === false && <em>Opcjonalne · poza sumą arkusza</em>}</div><b>{item.name}</b><small>{number(item.quantity)} {item.unit || 'szt.'} {item.vendor && `· ${item.vendor}`}</small>{item.notes && <details><summary>Uwagi i źródło ceny</summary><p>{item.notes}</p>{item.price_source && <p><strong>Cena:</strong> {item.price_source}</p>}</details>}</div>
     <div className="purchase-cost"><b>{currency(item.price)}</b><small>{number(item.unit_price)} zł / {item.unit || 'szt.'}</small></div>
     {item.link && <a className="product-link-btn" href={item.link} target="_blank" rel="noopener noreferrer" title="Otwórz produkt w nowej karcie"><ExternalLink size={14}/><span>Otwórz</span></a>}
@@ -960,14 +1016,17 @@ function Inspirations({ admin, photos, loading, uploading, error, onUpload, onDe
   </div>;
 }
 
-function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, selectedScenarioId, setSelectedScenarioId, options, loading, error, search, setSearch, roomFilter, setRoomFilter, categoryFilter, setCategoryFilter, onNewScenario, onEditScenario, onDeleteScenario, onDuplicateScenario, onAddOption, onEditOption, onDeleteOption, onReload }) {
-  const total = options.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, selectedScenarioId, setSelectedScenarioId, options, loading, error, search, setSearch, roomFilter, setRoomFilter, categoryFilter, setCategoryFilter, onNewScenario, onEditScenario, onDeleteScenario, onDuplicateScenario, onAddOption, onEditOption, onDeleteOption, onTogglePurchased, purchaseSavingId, onReload }) {
+  const purchasedOptions = options.filter(item => item.purchased === true);
+  const total = purchasedOptions.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
   const filtered = options.filter(item => {
     const text = `${item.name || ''} ${item.category || ''} ${item.room || ''} ${item.notes || ''}`.toLowerCase();
     return (!search || text.includes(search.toLowerCase()))
       && (roomFilter === 'Wszystkie' || item.room === roomFilter)
       && (categoryFilter === 'Wszystkie' || item.category === categoryFilter);
-  });
+  }).sort((a, b) => Number(a.purchased === true) - Number(b.purchased === true)
+    || Number(a.sort_order || 0) - Number(b.sort_order || 0)
+    || new Date(a.created_at || 0) - new Date(b.created_at || 0));
   const totalsById = Object.fromEntries(scenarioTotals.map(item => [item.id, item]));
   return <div className="page-content variants-page">
     <SectionHeading eyebrow="OSOBNY ARKUSZ · POZA GŁÓWNYM BUDŻETEM" title="Meble i dodatki — warianty">
@@ -987,7 +1046,7 @@ function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, se
         return <button type="button" className={`variant-scenario-card ${selectedScenarioId === scenario.id ? 'selected' : ''}`} key={scenario.id} onClick={() => setSelectedScenarioId(scenario.id)}>
           <span className="variant-card-top"><span>{scenario.name}</span>{selectedScenarioId === scenario.id && <CheckCircle2 size={16}/>}</span>
           <strong>{currency(summary.total)}</strong>
-          <small>{summary.count} {summary.count === 1 ? 'propozycja' : 'propozycji'}</small>
+          <small>{summary.purchasedCount || 0} / {summary.count} zakupionych</small>
         </button>;
       })}</div>
       {selectedScenario && <>
@@ -995,7 +1054,7 @@ function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, se
           <div><div className="eyebrow">AKTUALNIE WYBRANY ZESTAW</div><h3>{selectedScenario.name}</h3>{selectedScenario.description && <p>{selectedScenario.description}</p>}</div>
           <div className="variant-detail-actions"><button className="outline-btn" onClick={() => onEditScenario(selectedScenario)}><Pencil size={14}/> Edytuj nazwę</button><button className="outline-btn" onClick={() => onDuplicateScenario(selectedScenario)}><Copy size={14}/> Kopiuj wariant</button><button className="icon-btn danger-icon" title="Usuń wariant" onClick={() => onDeleteScenario(selectedScenario)}><Trash2 size={15}/></button></div>
         </div>
-        <div className="variant-total-panel"><div><span className="eyebrow">SUMA TEGO WARIANTU</span><strong>{currency(total)}</strong><small>{options.length} pozycji · suma liczona tylko w tym arkuszu</small></div><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj mebel lub dodatek</button></div>
+        <div className="variant-total-panel"><div><span className="eyebrow">SUMA FAKTYCZNIE ZAKUPIONYCH</span><strong>{currency(total)}</strong><small>{purchasedOptions.length} z {options.length} pozycji kupionych · tylko odhaczone pozycje wchodzą do wydatków</small></div><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj mebel lub dodatek</button></div>
         <div className="variants-filter-panel">
           <div className="search-box"><Search size={15}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Szukaj w tym wariancie…"/></div>
           <div className="select-box"><House size={14}/><select value={roomFilter} onChange={event => setRoomFilter(event.target.value)}><option>Wszystkie</option>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></div>
@@ -1003,17 +1062,90 @@ function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, se
         </div>
         {options.length === 0 ? <div className="variants-empty compact panel"><b>Ten wariant nie ma jeszcze pozycji.</b><span>Dodaj pierwszą propozycję mebla lub dodatku.</span><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj pozycję</button></div> : filtered.length === 0 ? <div className="empty-state">Brak pozycji dla wybranych filtrów.</div> : <div className="variant-option-list">{filtered.map(item => {
           const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
-          return <article className="variant-option-row" key={item.id}>
-            <div className="variant-option-main"><div className="variant-option-tags"><span>{item.room}</span><span>{item.category}</span></div><b>{item.name}</b>{item.notes && <small>{item.notes}</small>}{item.link && <a className="table-link" href={item.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12}/> Otwórz produkt</a>}</div>
+          const isPurchased = item.purchased === true;
+          return <article className={`variant-option-row ${isPurchased ? 'is-purchased' : ''}`} key={item.id}>
+            <div className="variant-option-main">
+              <label className={`variant-purchased-toggle ${isPurchased ? 'checked' : ''}`}>
+                <input type="checkbox" checked={isPurchased} disabled={purchaseSavingId === item.id || Boolean(purchaseSavingId)} onChange={event => onTogglePurchased(item, event.target.checked)} />
+                <span>{isPurchased ? 'Zakupione · doliczono do wydatków' : 'Oznacz jako zakupione'}</span>
+              </label>
+              <div className="variant-option-tags"><span>{item.room}</span><span>{item.category}</span></div><div className="variant-option-titleline"><ProductThumbnail src={item.thumbnail_url} name={item.name}/><b>{item.name}</b></div>{item.notes && <small>{item.notes}</small>}{item.link && <a className="table-link" href={item.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12}/> Otwórz produkt</a>}
+            </div>
             <div className="variant-option-quantity"><span>Ilość</span><b>{number(item.quantity)} {item.unit || 'szt.'}</b></div>
             <div className="variant-option-unit"><span>Cena / szt.</span><b>{currency(item.unit_price)}</b></div>
-            <div className="variant-option-total"><span>Wartość</span><b>{currency(lineTotal)}</b></div>
+            <div className="variant-option-total"><span>{isPurchased ? 'Wydano' : 'Wartość po zakupie'}</span><b>{currency(lineTotal)}</b></div>
             <div className="variant-option-actions"><button className="icon-btn" title="Edytuj" onClick={() => onEditOption(item)}><Pencil size={14}/></button><button className="icon-btn danger-icon" title="Usuń" onClick={() => onDeleteOption(item)}><Trash2 size={14}/></button></div>
           </article>;
         })}</div>}
         <div className="variants-bottom-note"><Lock size={13}/> Ten arkusz jest prywatny. Jego suma nie wpływa na główną listę zakupów, pulpit ani zakładkę Finanse.</div>
       </>}
     </>}
+  </div>;
+}
+
+function ProductThumbnail({ src, name, className = '' }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed) return null;
+  return <a className={`product-thumbnail ${className}`} href={src} target="_blank" rel="noopener noreferrer" aria-label={`Otwórz zdjęcie produktu: ${name || 'produkt'}`}>
+    <img src={src} alt={name || 'Miniaturka produktu'} loading="lazy" onError={() => setFailed(true)}/>
+  </a>;
+}
+
+function ProductLinkField({ value, thumbnailUrl, onChange, onImageChange, onPreview, label = 'Link do produktu' }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const lastSuccessfulLink = useRef('');
+  const checkedOnOpen = useRef(false);
+
+  const runPreview = async candidate => {
+    const link = String(candidate || value || '').trim();
+    if (!link || busy) return;
+    if (lastSuccessfulLink.current === link && thumbnailUrl) return;
+    setBusy(true);
+    setMessage('Sprawdzam zdjęcie produktu…');
+    try {
+      const result = await onPreview(link);
+      if (!result?.image_url) throw new Error('Strona sklepu nie udostępnia miniaturki produktu. Możesz wkleić inny link.');
+      onImageChange(result.image_url);
+      lastSuccessfulLink.current = link;
+      setMessage(result.title ? `Znaleziono zdjęcie: ${result.title}` : 'Znaleziono miniaturkę produktu.');
+    } catch (error) {
+      lastSuccessfulLink.current = '';
+      setMessage(error?.message || 'Nie udało się pobrać miniaturki.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!checkedOnOpen.current && value && !thumbnailUrl) {
+      checkedOnOpen.current = true;
+      void runPreview(value);
+    }
+  }, []);
+
+  const handlePaste = event => {
+    const pasted = event.clipboardData?.getData('text')?.trim();
+    if (!pasted) return;
+    event.preventDefault();
+    onChange(pasted);
+    onImageChange('');
+    lastSuccessfulLink.current = '';
+    setMessage('');
+    // Start the preview from the exact clipboard value, not stale React state.
+    void runPreview(pasted);
+  };
+
+  return <div className="product-link-field">
+    <label>{label}<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={value || ''} onChange={event => { onChange(event.target.value); onImageChange(''); lastSuccessfulLink.current = ''; setMessage(''); }} onPaste={handlePaste}/>
+      <small>Po wklejeniu linku Foresteria spróbuje automatycznie pobrać miniaturkę. Możesz też kliknąć przycisk poniżej.</small>
+    </label>
+    <button type="button" className="outline-btn product-preview-button" disabled={busy || !String(value || '').trim()} onClick={() => runPreview(value)}>
+      <Images size={14}/>{busy ? 'Pobieram miniaturkę…' : 'Pobierz miniaturkę z linku'}
+    </button>
+    {message && <div className={`product-preview-message ${thumbnailUrl ? 'success' : 'error'}`} role="status">{message}</div>}
+    {thumbnailUrl && <div className="product-preview-result"><ProductThumbnail src={thumbnailUrl} name="Podgląd produktu" className="product-thumbnail-preview"/><span>Miniaturka zostanie zapisana razem z produktem.</span><button type="button" className="link-btn" onClick={() => { onImageChange(''); lastSuccessfulLink.current = ''; setMessage('Miniaturka usunięta.'); }}>Usuń miniaturkę</button></div>}
   </div>;
 }
 
@@ -1026,7 +1158,7 @@ function ScenarioModal({ scenario, setScenario, onSubmit, onClose, busy }) {
   </form></div>;
 }
 
-function DesignOptionModal({ item, setItem, onSubmit, onClose, busy }) {
+function DesignOptionModal({ item, setItem, onSubmit, onClose, busy, onPreview }) {
   const update = (key, value) => setItem(current => ({ ...current, [key]: value }));
   const field = (label, key, type = 'text') => <label>{label}<input type={type} step={type === 'number' ? '0.01' : undefined} min={type === 'number' ? '0' : undefined} value={item[key] ?? ''} onChange={event => update(key, type === 'number' ? Number(event.target.value) : event.target.value)}/></label>;
   const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
@@ -1035,19 +1167,19 @@ function DesignOptionModal({ item, setItem, onSubmit, onClose, busy }) {
     {field('Nazwa produktu / mebla','name')}
     <div className="form-two"><label>Pomieszczenie<select value={item.room || 'Salon'} onChange={event => update('room', event.target.value)}>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></label><label>Kategoria<select value={item.category || DESIGN_CATEGORIES[0]} onChange={event => update('category', event.target.value)}>{DESIGN_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label></div>
     <div className="form-three">{field('Ilość','quantity','number')}<label>Jednostka<select value={item.unit || 'szt.'} onChange={event => update('unit', event.target.value)}>{DESIGN_UNITS.map(unit => <option key={unit}>{unit}</option>)}</select></label>{field('Cena za jednostkę (zł)','unit_price','number')}</div>
-    <label>Link do produktu<input type="url" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={event => update('link', event.target.value)}/></label>
+    <ProductLinkField value={item.link || ''} thumbnailUrl={item.thumbnail_url || ''} onChange={value => update('link', value)} onImageChange={value => update('thumbnail_url', value)} onPreview={onPreview}/>
     <label>Uwagi / materiał / kolor / alternatywa<textarea value={item.notes || ''} onChange={event => update('notes', event.target.value)} placeholder="np. fornir orzechowy, tkanina łatwoczyszcząca…"/></label>
     <div className="modal-total"><span>Wartość tej propozycji</span><b>{currency(lineTotal)}</b></div>
     <button className="primary-btn full" disabled={busy}><Save size={15}/>{busy ? 'Zapisywanie…' : 'Zapisz propozycję'}</button>
   </form></div>;
 }
 
-function PurchaseModal({ item, setItem, onSubmit, onClose, busy, onLookup, lookupBusy }) {
+function PurchaseModal({ item, setItem, onSubmit, onClose, busy, onLookup, lookupBusy, onPreview }) {
   const field = (label, key, type = 'text') => <label>{label}<input type={type} value={item[key] ?? ''} step={type === 'number' ? '0.01' : undefined} onChange={e => setItem({ ...item, [key]: type === 'number' ? Number(e.target.value) : e.target.value })}/></label>;
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" onSubmit={onSubmit} onClick={e => e.stopPropagation()}><button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">ZAKUPY / EDYCJA</div><h2>{item.id ? 'Edytuj pozycję' : 'Dodaj pozycję'}</h2>{field('Nazwa produktu','name')}
     <div className="form-two">{field('Kategoria','category')}{field('Pomieszczenie','room')}</div><div className="form-three">{field('Ilość','quantity','number')}{field('Jednostka','unit')}{field('Cena za jednostkę (zł)','unit_price','number')}</div>
     <div className="form-two">{field('Sklep / dostawca','vendor')}{field('Źródło ceny','price_source')}</div>
-    <label>Link do produktu — wklej adres z przeglądarki<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={e => setItem({ ...item, link: e.target.value })}/><small>Wklej link, a AI spróbuje odczytać nazwę produktu, sklep i cenę z karty produktu.</small></label>
+    <ProductLinkField label="Link do produktu — wklej adres z przeglądarki" value={item.link || ''} thumbnailUrl={item.thumbnail_url || ''} onChange={value => setItem(current => ({ ...current, link: value }))} onImageChange={value => setItem(current => ({ ...current, thumbnail_url: value }))} onPreview={onPreview}/>
     <button type="button" className="outline-btn" style={{ width: '100%', justifyContent: 'center', margin: '2px 0 12px' }} disabled={lookupBusy || !String(item.link || '').trim()} onClick={() => onLookup(item)}><Sparkles size={15}/>{lookupBusy ? 'AI analizuje stronę produktu…' : 'Rozpoznaj produkt przez AI'}</button>
     <label>Kolor / styl / uwagi<textarea value={item.notes || ''} onChange={e => setItem({ ...item, notes: e.target.value })}/></label>
     <label className="toggle-label"><input type="checkbox" checked={item.include_in_budget !== false} onChange={e => setItem({ ...item, include_in_budget: e.target.checked })}/> Wliczaj do sumy budżetu</label>
