@@ -112,6 +112,7 @@ function App() {
   const [profileState, setProfileState] = useState('anonymous');
   const [profileError, setProfileError] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
+  const [introOpen, setIntroOpen] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -147,6 +148,18 @@ function App() {
   const [variantRoomFilter, setVariantRoomFilter] = useState('Wszystkie');
   const [variantCategoryFilter, setVariantCategoryFilter] = useState('Wszystkie');
   const [optionPurchaseSavingId, setOptionPurchaseSavingId] = useState(null);
+
+  const startLoginExperience = useCallback(() => {
+    setLoginError('');
+    setProfileError('');
+    setLoginOpen(false);
+    setIntroOpen(true);
+  }, []);
+
+  const finishIntro = useCallback(() => {
+    setIntroOpen(false);
+    setLoginOpen(true);
+  }, []);
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
@@ -427,15 +440,15 @@ function App() {
 
   const navigateTo = useCallback((nextTab) => {
     if (!admin && !PUBLIC_TABS.includes(nextTab)) {
-      setLoginError('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
       setProfileError('');
-      setLoginOpen(true);
+      startLoginExperience();
+      setLoginError('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
       setMobileNav(false);
       return;
     }
     setTab(nextTab);
     setMobileNav(false);
-  }, [admin]);
+  }, [admin, startLoginExperience]);
 
   useEffect(() => {
     if (!admin && !PUBLIC_TABS.includes(tab)) setTab('Pulpit');
@@ -781,7 +794,7 @@ function App() {
       <nav>{NAV.filter(([name]) => admin || PUBLIC_TABS.includes(name)).map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => navigateTo(name)}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
       <div className="sidebar-bottom">
         <div className="public-note"><Lock size={16}/><div><b>Publiczny podgląd</b><small>Edycja tylko dla administratora</small></div></div>
-        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={16}/> Panel administratora</button>}
+        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={startLoginExperience}><Lock size={16}/> Panel administratora</button>}
       </div>
     </aside>
 
@@ -790,7 +803,7 @@ function App() {
         <button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Otwórz menu"><Menu/></button>
         <div><div className="eyebrow">{admin ? `FORESTERIA / ${settings.location || 'LOKAL'}` : 'FORESTERIA / PUBLICZNY PODGLĄD'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
         <div className="topbar-right"><span className={`sync-pill ${dataMode === 'remote' ? 'is-live' : ''}`}><i/>{dataMode === 'remote' ? 'Synchronizacja aktywna' : 'Podgląd danych'}</span>
-          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={15}/> Zaloguj</button>}
+          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={startLoginExperience}><Lock size={15}/> Zaloguj</button>}
           <button className="icon-btn" title="Odśwież dane" onClick={() => loadData()} disabled={dataBusy}><RefreshCw size={16} className={dataBusy ? 'spin' : ''}/></button>
         </div>
       </header>
@@ -810,6 +823,53 @@ function App() {
 
       <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
     </main>
+
+    {introOpen && <div className="cinematic-intro" role="dialog" aria-modal="true" aria-label="Intro Foresteria">
+      <style>{`
+        .cinematic-intro {
+          position: fixed; inset: 0; z-index: 3000; overflow: hidden;
+          display: grid; place-items: center; background: #020604; isolation: isolate;
+          animation: foresteriaIntroFadeIn .45s ease-out both;
+        }
+        .cinematic-intro-video {
+          position: absolute; inset: 0; width: 100%; height: 100%;
+          object-fit: cover; background: #020604;
+        }
+        .cinematic-intro-vignette {
+          position: absolute; inset: 0; pointer-events: none;
+          background: radial-gradient(ellipse at center, transparent 38%, rgba(0,0,0,.24) 72%, rgba(0,0,0,.68) 115%),
+                      linear-gradient(0deg, rgba(0,0,0,.42), transparent 25%, transparent 76%, rgba(0,0,0,.22));
+        }
+        .cinematic-intro-controls {
+          position: absolute; right: clamp(18px, 4vw, 48px); bottom: clamp(18px, 4vh, 38px);
+          z-index: 2; display: flex; align-items: center; gap: 12px;
+        }
+        .cinematic-intro-skip {
+          display: inline-flex; align-items: center; gap: 9px; padding: 11px 17px;
+          border: 1px solid rgba(220, 190, 125, .55); border-radius: 999px;
+          color: #f0dfb8; background: rgba(3, 10, 7, .62); backdrop-filter: blur(12px);
+          font-family: inherit; font-size: 11px; font-weight: 500; line-height: 1.2;
+          letter-spacing: .14em; text-transform: uppercase;
+          cursor: pointer; transition: background .2s ease, border-color .2s ease, transform .2s ease;
+          box-shadow: 0 0 28px rgba(211, 166, 83, .08);
+        }
+        .cinematic-intro-skip:hover { background: rgba(36, 45, 28, .82); border-color: #d7b46b; transform: translateY(-1px); }
+        @keyframes foresteriaIntroFadeIn { from { opacity: 0; } to { opacity: 1; } }
+        @media (max-width: 640px) {
+          .cinematic-intro-video { object-fit: contain; }
+          .cinematic-intro-controls { right: 16px; bottom: 18px; }
+          .cinematic-intro-skip { padding: 10px 14px; font-size: 10px; }
+        }
+        @media (prefers-reduced-motion: reduce) { .cinematic-intro { animation: none; } }
+      `}</style>
+      <video className="cinematic-intro-video" autoPlay muted playsInline preload="auto" onEnded={finishIntro} onError={finishIntro}>
+        <source src="/foresteria_intro_wow_v2.webm" type="video/webm" />
+      </video>
+      <div className="cinematic-intro-vignette"/>
+      <div className="cinematic-intro-controls">
+        <button type="button" className="cinematic-intro-skip" onClick={finishIntro}>Pomiń intro <ArrowUpRight size={14}/></button>
+      </div>
+    </div>}
 
     {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
       <button type="button" className="modal-x" onClick={() => { setLoginOpen(false); setLoginError(''); }} aria-label="Zamknij"><X/></button>
