@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { createClient } from '@supabase/supabase-js';
 import {
@@ -6,29 +6,30 @@ import {
   Plus, Check, Trash2, ExternalLink, Menu, X, Leaf, ArrowUpRight, RefreshCw,
   Search, Pencil, CheckCircle2, AlertTriangle, CircleHelp, Settings, PackageCheck,
   SlidersHorizontal, ChevronDown, Copy, Mail, DoorOpen, Sofa, Bath, PlugZap,
-  Refrigerator, CalendarDays, MapPin, RotateCcw, Save
+  Refrigerator, CalendarDays, MapPin, RotateCcw, Save, Sparkles, Layers
 } from 'lucide-react';
 import seed from './data.json';
+import roomEmptyImage from './assets/foresteria-room-empty.png';
+import roomTvImage from './assets/foresteria-room-tv.png';
 import './style.css';
 
 const SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL?.trim();
 const SUPABASE_KEY = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
+const GALLERY_BUCKET = 'foresteria-gallery';
 const supabase = SUPABASE_URL && SUPABASE_KEY ? createClient(SUPABASE_URL, SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
   realtime: { params: { eventsPerSecond: 10 } }
 }) : null;
 
-const DEFAULT_SETTINGS = {
-  id: 1, project_code: 'B.3.M.07', location: 'Gdynia Kacze Buki', area_m2: 33.61,
-  balcony_area_m2: 4.14, room_height_m: 2.6, handover_date: '2028-03-20',
-  apartment_price: 339000, parking_price: 22000, budget_limit: 50000,
-  base_estimate: 51969.81, reserve_rate: 0.1, estimate_with_reserve: 57166.79,
-  legacy_budget: 34800, legacy_plan: 32841
-};
+// Safe values used by the public dashboard. Property identifiers, measurements,
+// handover date and apartment/parking prices are fetched only for an admin session.
+const DEFAULT_SETTINGS = { id: 1, budget_limit: 50000, reserve_rate: 0.1 };
+const PUBLIC_TABS = ['Pulpit', 'Zakupy', 'Inspiracje'];
+
 
 const NAV = [
   ['Pulpit', LayoutDashboard], ['Pomieszczenia', House], ['Zakupy', ShoppingBasket],
-  ['Wyposażenie', Ruler], ['Inspiracje', Images], ['Finanse', Wallet]
+  ['Wyposażenie', Ruler], ['Inspiracje', Images], ['Warianty', Layers], ['Finanse', Wallet]
 ];
 const ROOMS = [
   { name: 'Salon', icon: Sofa, description: 'Sofa, RTV, stolik i strefa dzienna' },
@@ -44,6 +45,14 @@ const SPREADSHEET_CATEGORIES = [
   'Narzędzia i drobiazgi', 'RTV', 'Meble', 'Tekstylia i dodatki'
 ];
 
+const DESIGN_ROOMS = ['Salon', 'Sypialnia', 'Kuchnia', 'Łazienka', 'Hol', 'Balkon', 'Całe mieszkanie'];
+const DESIGN_CATEGORIES = [
+  'Sofy i fotele', 'Stoły i stoliki', 'Krzesła', 'Łóżka i materace',
+  'Szafy i komody', 'Regały i półki', 'Oświetlenie', 'Dywany i tekstylia',
+  'Dekoracje i dodatki', 'Meble kuchenne', 'Meble łazienkowe', 'Inne'
+];
+const DESIGN_UNITS = ['szt.', 'kpl.', 'para', 'm', 'm²', 'zestaw'];
+
 const PALETTE = [
   { name: 'Zieleń leśna', hex: '#2F4B3A', share: '10%', usage: 'Fronty dolne kuchni, sofa, ściana akcentowa, tekstylia.' },
   { name: 'Beż / krem', hex: '#D9C9A8', share: '60%', usage: 'Ściany, fronty górne, płytki, lodówka retro i zasłony.' },
@@ -52,7 +61,7 @@ const PALETTE = [
   { name: 'Czerń matowa', hex: '#1F1F1F', share: 'Metal', usage: 'Płyta, piekarnik, profile, armatura i część lamp.' }
 ];
 
-const localInventory = seed.inventory.map((item, index) => ({ ...item, id: `local-inventory-${index}`, sort_order: index }));
+const localInventory = []; // Detailed room dimensions are never bundled for public visitors.
 const localPurchases = seed.purchases.map((item, index) => ({
   ...item, id: `local-${item.source_key}`, purchased: false, sort_order: index
 }));
@@ -75,6 +84,17 @@ function normalizeProductLink(value) {
   return parsed.href;
 }
 
+function normalizeThumbnailUrl(value) {
+  const raw = String(value || '').trim();
+  if (!raw) return null;
+  let parsed;
+  try { parsed = new URL(raw); } catch { throw new Error('Adres miniaturki jest nieprawidłowy.'); }
+  if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.hostname.includes('.') || parsed.username || parsed.password) {
+    throw new Error('Miniaturka musi prowadzić do bezpiecznego adresu HTTP lub HTTPS.');
+  }
+  return parsed.href;
+}
+
 function friendlyAuthError(error) {
   const message = cleanError(error).toLowerCase();
   if (message.includes('invalid login credentials')) return 'Nieprawidłowy e-mail lub hasło. Sprawdź konto w Supabase → Authentication → Users. Możesz też użyć opcji „Ustaw nowe hasło”.';
@@ -92,6 +112,9 @@ function App() {
   const [profileState, setProfileState] = useState('anonymous');
   const [profileError, setProfileError] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
+  const [introOpen, setIntroOpen] = useState(false);
+  const [introFailed, setIntroFailed] = useState(false);
+  const introVideoRef = useRef(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -111,6 +134,49 @@ function App() {
   const [inventoryEditor, setInventoryEditor] = useState(null);
   const [settingsEditor, setSettingsEditor] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [productLookupBusy, setProductLookupBusy] = useState(false);
+  const [galleryPhotos, setGalleryPhotos] = useState([]);
+  const [galleryLoading, setGalleryLoading] = useState(false);
+  const [galleryUploading, setGalleryUploading] = useState(false);
+  const [galleryError, setGalleryError] = useState('');
+  const [designScenarios, setDesignScenarios] = useState([]);
+  const [designOptions, setDesignOptions] = useState([]);
+  const [selectedScenarioId, setSelectedScenarioId] = useState(null);
+  const [scenarioEditor, setScenarioEditor] = useState(null);
+  const [designOptionEditor, setDesignOptionEditor] = useState(null);
+  const [variantsBusy, setVariantsBusy] = useState(false);
+  const [variantsError, setVariantsError] = useState('');
+  const [variantSearch, setVariantSearch] = useState('');
+  const [variantRoomFilter, setVariantRoomFilter] = useState('Wszystkie');
+  const [variantCategoryFilter, setVariantCategoryFilter] = useState('Wszystkie');
+  const [optionPurchaseSavingId, setOptionPurchaseSavingId] = useState(null);
+
+  const openLoginIntro = useCallback((message = '') => {
+    setLoginError(message);
+    setProfileError('');
+    setIntroFailed(false);
+    setLoginOpen(false);
+    setIntroOpen(true);
+    setMobileNav(false);
+  }, []);
+
+  const finishLoginIntro = useCallback(() => {
+    setIntroOpen(false);
+    setIntroFailed(false);
+    setLoginOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!introOpen) return undefined;
+    const video = introVideoRef.current;
+    if (!video) return undefined;
+    try { video.currentTime = 0; } catch { /* The browser may not have loaded metadata yet. */ }
+    const playRequest = video.play();
+    if (playRequest && typeof playRequest.catch === 'function') {
+      playRequest.catch(() => setIntroFailed(true));
+    }
+    return () => { video.pause(); };
+  }, [introOpen]);
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
@@ -118,34 +184,123 @@ function App() {
     notify.timeout = window.setTimeout(() => setNotice(null), 6500);
   }, []);
 
+  const loadGallery = useCallback(async (quiet = false) => {
+    if (!supabase) {
+      setGalleryPhotos([]);
+      setGalleryError('Brak połączenia z Supabase. Nie można pobrać galerii online.');
+      return;
+    }
+    if (!quiet) setGalleryLoading(true);
+    try {
+      const { data, error } = await supabase.storage
+        .from(GALLERY_BUCKET)
+        .list('', { limit: 200, sortBy: { column: 'created_at', order: 'desc' } });
+      if (error) throw error;
+      const photos = (data || [])
+        .filter(file => file?.name && /\.(jpe?g|png|webp|gif|avif)$/i.test(file.name))
+        .map(file => {
+          const { data: publicData } = supabase.storage.from(GALLERY_BUCKET).getPublicUrl(file.name);
+          const caption = file.name
+            .replace(/^([a-f0-9-]{20,})-/, '')
+            .replace(/\.[^.]+$/, '')
+            .replace(/[-_]+/g, ' ');
+          return {
+            id: file.id || file.name,
+            path: file.name,
+            src: publicData.publicUrl,
+            alt: caption || 'Zdjęcie mieszkania',
+            caption: caption || 'Zdjęcie mieszkania',
+            uploaded: true,
+            createdAt: file.created_at || file.updated_at || null
+          };
+        });
+      setGalleryPhotos(photos);
+      setGalleryError('');
+    } catch (error) {
+      setGalleryError(`Nie udało się pobrać galerii: ${cleanError(error)}. Sprawdź, czy został uruchomiony plik supabase_gallery_setup.sql.`);
+    } finally {
+      if (!quiet) setGalleryLoading(false);
+    }
+  }, []);
+
   const loadData = useCallback(async (quiet = false) => {
     if (!supabase) {
       setDataMode('local');
+      setInventory(admin ? localInventory : []);
       return;
     }
     if (!quiet) setDataBusy(true);
+
+    const inventoryPromise = admin
+      ? supabase.from('items').select('*').order('sort_order', { ascending: true })
+      : Promise.resolve({ data: [], error: null });
+    const settingsTable = admin ? 'project_settings' : 'project_public_settings';
     const [purchaseResult, inventoryResult, settingsResult] = await Promise.all([
       supabase.from('shopping_items').select('*').order('sort_order', { ascending: true }),
-      supabase.from('items').select('*').order('sort_order', { ascending: true }),
-      supabase.from('project_settings').select('*').eq('id', 1).maybeSingle()
+      inventoryPromise,
+      supabase.from(settingsTable).select('*').eq('id', 1).maybeSingle()
     ]);
-    const errors = [purchaseResult.error, inventoryResult.error, settingsResult.error].filter(Boolean);
-    if (purchaseResult.error || inventoryResult.error) {
+
+    if (purchaseResult.error) {
       setDataMode('local');
       setPurchases(localPurchases);
-      setInventory(localInventory);
-      if (!quiet) notify('error', `Nie udało się wczytać bazy: ${errors.map(cleanError).join(' | ')}. Wyświetlam dane z dołączonego zestawu. Uruchom plik supabase_setup.sql w Supabase.`);
+      setInventory([]);
+      if (!quiet) notify('error', `Nie udało się wczytać listy zakupów: ${cleanError(purchaseResult.error)}. Wyświetlam dane dołączone do aplikacji.`);
     } else {
       const pRows = purchaseResult.data || [];
-      const iRows = inventoryResult.data || [];
       setPurchases(pRows.length ? pRows : localPurchases);
-      setInventory(iRows.length ? iRows : localInventory);
       setDataMode(pRows.length ? 'remote' : 'local');
-      if (settingsResult.data) setSettings({ ...DEFAULT_SETTINGS, ...settingsResult.data });
-      if (!pRows.length && !quiet) notify('warning', 'Tabela zakupów jest pusta. Uruchom supabase_setup.sql, aby wczytać Twoją listę zakupów z arkusza.');
+      if (!pRows.length && !quiet) notify('warning', 'Lista zakupów w bazie jest pusta. Wyświetlam kopię z arkusza.');
     }
+
+    if (admin) {
+      if (inventoryResult.error) {
+        setInventory([]);
+        if (!quiet) notify('error', `Nie udało się wczytać prywatnych wymiarów lokalu: ${cleanError(inventoryResult.error)}`);
+      } else {
+        setInventory(inventoryResult.data || []);
+      }
+    } else {
+      setInventory([]);
+    }
+
+    if (settingsResult.error) {
+      setSettings(DEFAULT_SETTINGS);
+      if (!quiet) notify('warning', `Nie udało się pobrać ustawień pulpitu: ${cleanError(settingsResult.error)}. Używam bezpiecznych wartości domyślnych.`);
+    } else if (settingsResult.data) {
+      setSettings({ ...DEFAULT_SETTINGS, ...settingsResult.data });
+    } else {
+      setSettings(DEFAULT_SETTINGS);
+    }
+
     if (!quiet) setDataBusy(false);
-  }, [notify]);
+  }, [notify, admin]);
+
+  const loadDesignData = useCallback(async (quiet = false) => {
+    if (!supabase || !admin) {
+      setDesignScenarios([]);
+      setDesignOptions([]);
+      setSelectedScenarioId(null);
+      return;
+    }
+    if (!quiet) setVariantsBusy(true);
+    const [scenarioResult, optionResult] = await Promise.all([
+      supabase.from('furniture_scenarios').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true }),
+      supabase.from('furniture_options').select('*').order('sort_order', { ascending: true }).order('created_at', { ascending: true })
+    ]);
+    if (scenarioResult.error || optionResult.error) {
+      const message = scenarioResult.error ? cleanError(scenarioResult.error) : cleanError(optionResult.error);
+      setVariantsError(`Nie udało się wczytać arkusza wariantów: ${message}. Sprawdź, czy wykonano furniture_variants_setup.sql.`);
+      if (!quiet) notify('error', `Arkusz wariantów: ${message}`);
+    } else {
+      const scenarioRows = scenarioResult.data || [];
+      setDesignScenarios(scenarioRows);
+      setDesignOptions(optionResult.data || []);
+      setSelectedScenarioId(current => current && scenarioRows.some(row => row.id === current) ? current : (scenarioRows[0]?.id || null));
+      setVariantsError('');
+    }
+    if (!quiet) setVariantsBusy(false);
+  }, [admin, notify]);
 
   useEffect(() => {
     if (!supabase) return undefined;
@@ -204,16 +359,24 @@ function App() {
   }, [session?.user?.id, notify]);
 
   useEffect(() => { loadData(); }, [loadData]);
+  useEffect(() => { if (tab === 'Inspiracje') loadGallery(); }, [tab, loadGallery]);
+  useEffect(() => { if (tab === 'Warianty' && admin) loadDesignData(); }, [tab, admin, loadDesignData]);
 
   useEffect(() => {
     if (!supabase) return undefined;
-    const channel = supabase.channel('foresteria-live-sync')
+    let channel = supabase.channel('foresteria-live-sync')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, () => loadData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => loadData(true))
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true))
-      .subscribe();
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'project_public_settings' }, () => loadData(true));
+    if (admin) {
+      channel = channel
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'items' }, () => loadData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'project_settings' }, () => loadData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'furniture_scenarios' }, () => loadDesignData(true))
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'furniture_options' }, () => loadDesignData(true));
+    }
+    channel.subscribe();
     return () => { supabase.removeChannel(channel); };
-  }, [loadData]);
+  }, [loadData, loadDesignData, admin]);
 
   const includedTotal = useMemo(() => purchases.filter(x => x.include_in_budget !== false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
   const optionalTotal = useMemo(() => purchases.filter(x => x.include_in_budget === false).reduce((sum, item) => sum + Number(item.price || 0), 0), [purchases]);
@@ -230,6 +393,14 @@ function App() {
     return Object.entries(groups).sort((a, b) => b[1] - a[1]);
   }, [purchases]);
   const categories = useMemo(() => ['Wszystkie', ...Array.from(new Set(purchases.map(x => x.category).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'pl'))], [purchases]);
+  const selectedScenario = useMemo(() => designScenarios.find(item => item.id === selectedScenarioId) || null, [designScenarios, selectedScenarioId]);
+  const selectedDesignOptions = useMemo(() => designOptions.filter(item => item.scenario_id === selectedScenarioId), [designOptions, selectedScenarioId]);
+  const scenarioTotals = useMemo(() => designScenarios.map(scenario => {
+    const options = designOptions.filter(item => item.scenario_id === scenario.id);
+    const purchasedOptions = options.filter(item => item.purchased === true);
+    const total = purchasedOptions.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+    return { id: scenario.id, total, count: options.length, purchasedCount: purchasedOptions.length };
+  }), [designScenarios, designOptions]);
 
   const filteredPurchases = useMemo(() => purchases.filter(item => {
     if (tab === 'Pomieszczenia') {
@@ -284,12 +455,25 @@ function App() {
     setLoginError(error ? friendlyAuthError(error) : 'Wysłano wiadomość z linkiem do ustawienia nowego hasła. Sprawdź skrzynkę i folder SPAM.');
   }
 
+  const navigateTo = useCallback((nextTab) => {
+    if (!admin && !PUBLIC_TABS.includes(nextTab)) {
+      openLoginIntro('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
+      return;
+    }
+    setTab(nextTab);
+    setMobileNav(false);
+  }, [admin, openLoginIntro]);
+
+  useEffect(() => {
+    if (!admin && !PUBLIC_TABS.includes(tab)) setTab('Pulpit');
+  }, [admin, tab]);
+
   async function logout() {
     if (supabase) {
       const { error } = await supabase.auth.signOut();
       if (error) notify('error', cleanError(error));
     }
-    setSession(null); setAdmin(false); setProfileState('anonymous');
+    setSession(null); setAdmin(false); setProfileState('anonymous'); setTab('Pulpit');
     notify('success', 'Wylogowano. Publiczny podgląd pozostaje dostępny.');
   }
 
@@ -310,13 +494,17 @@ function App() {
     const quantity = Number(edit.quantity || 0);
     const unitPrice = Number(edit.unit_price || 0);
     let productLink;
-    try { productLink = normalizeProductLink(edit.link); }
-    catch (error) { setSaving(false); notify('error', error.message); return; }
+    let thumbnailUrl;
+    try {
+      productLink = normalizeProductLink(edit.link);
+      thumbnailUrl = normalizeThumbnailUrl(edit.thumbnail_url);
+    } catch (error) { setSaving(false); notify('error', error.message); return; }
     const payload = {
       name: edit.name.trim(), category: edit.category || 'Inne', source_group: edit.source_group || 'Własne',
       room: edit.room || null, quantity, unit: edit.unit || 'szt.', unit_price: unitPrice,
       price: Math.round(quantity * unitPrice * 100) / 100, vendor: edit.vendor || null,
       price_source: edit.price_source || null, style: edit.style || null, link: productLink,
+      thumbnail_url: thumbnailUrl,
       notes: edit.notes || null, include_in_budget: edit.include_in_budget !== false,
       purchased: !!edit.purchased, updated_at: new Date().toISOString()
     };
@@ -327,6 +515,66 @@ function App() {
     if (result.error) { notify('error', `Błąd zapisu zakupu: ${cleanError(result.error)}`); return; }
     setPurchases(list => edit.id && !isLocalId(edit.id) ? list.map(x => x.id === edit.id ? result.data : x) : [...list, result.data]);
     setPurchaseEditor(null); notify('success', 'Zapisano pozycję zakupową.');
+  }
+
+  async function lookupProduct(item) {
+    if (!admin || !session?.access_token) {
+      notify('error', 'Zaloguj się jako administrator, aby użyć rozpoznawania produktów.');
+      return;
+    }
+    const link = String(item?.link || '').trim();
+    if (!link) {
+      notify('warning', 'Najpierw wklej link do produktu.');
+      return;
+    }
+    setProductLookupBusy(true);
+    try {
+      const response = await fetch('/api/product-lookup', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({ url: link })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok || !result.ok) {
+        throw new Error(result.error || `Nie udało się rozpoznać produktu (HTTP ${response.status}).`);
+      }
+      setPurchaseEditor(current => current ? {
+        ...current,
+        name: result.name || current.name,
+        vendor: result.vendor || current.vendor,
+        unit_price: Number.isFinite(Number(result.unit_price)) ? Number(result.unit_price) : current.unit_price,
+        price_source: result.price_source || 'AI — odczyt strony produktu',
+        link: result.link || current.link
+      } : current);
+      const priceText = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN' }).format(result.unit_price);
+      notify('success', `AI rozpoznało: ${result.name || 'produkt'} · ${priceText}. Sprawdź dane i kliknij „Zapisz pozycję”.`);
+    } catch (error) {
+      notify('error', error?.message || 'Nie udało się odczytać produktu.');
+    } finally {
+      setProductLookupBusy(false);
+    }
+  }
+
+  async function previewProduct(link) {
+    if (!admin || !session?.access_token) throw new Error('Zaloguj się jako administrator, aby pobrać miniaturkę.');
+    const productLink = normalizeProductLink(link);
+    if (!productLink) throw new Error('Najpierw wklej link do produktu.');
+    const response = await fetch('/api/product-preview', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${session.access_token}`
+      },
+      body: JSON.stringify({ url: productLink })
+    });
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok || !result.ok || !result.image_url) {
+      throw new Error(result.error || `Nie udało się pobrać miniaturki (HTTP ${response.status}).`);
+    }
+    return result;
   }
 
   async function deletePurchase(item) {
@@ -367,6 +615,60 @@ function App() {
     setInventory(list => list.filter(x => x.id !== item.id)); notify('success', 'Usunięto element.');
   }
 
+  async function uploadGalleryFiles(fileList) {
+    if (!admin || !supabase) {
+      notify('error', 'Dodawanie zdjęć wymaga zalogowania jako administratora.');
+      return;
+    }
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    const maxBytes = 12 * 1024 * 1024;
+    const invalid = files.filter(file => !['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type) || file.size > maxBytes);
+    if (invalid.length) {
+      notify('error', `Pominięto ${invalid.length} plik(ów). Wybierz JPG, PNG, WEBP, GIF lub AVIF do 12 MB każdy.`);
+    }
+    const valid = files.filter(file => ['image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/avif'].includes(file.type) && file.size <= maxBytes);
+    if (!valid.length) return;
+
+    setGalleryUploading(true);
+    let uploaded = 0;
+    const errors = [];
+    try {
+      for (const file of valid) {
+        const safeName = file.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'zdjecie';
+        const unique = window.crypto?.randomUUID ? window.crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+        const path = `${unique}-${safeName}`;
+        try {
+          const { error } = await supabase.storage.from(GALLERY_BUCKET).upload(path, file, {
+            cacheControl: '3600', upsert: false, contentType: file.type
+          });
+          if (error) errors.push(`${file.name}: ${error.message}`);
+          else uploaded += 1;
+        } catch (error) {
+          errors.push(`${file.name}: ${cleanError(error)}`);
+        }
+      }
+      await loadGallery(true);
+    } finally {
+      setGalleryUploading(false);
+    }
+    if (errors.length) notify('error', `Wysłano ${uploaded} zdjęć. Błędy: ${errors.join(' | ')}`);
+    else notify('success', `Dodano ${uploaded} zdjęć do galerii. Są teraz widoczne na innych urządzeniach.`);
+  }
+
+  async function deleteGalleryPhoto(photo) {
+    if (!admin || !supabase || !photo?.path) return;
+    if (!window.confirm(`Usunąć zdjęcie „${photo.caption}” z galerii?`)) return;
+    try {
+      const { error } = await supabase.storage.from(GALLERY_BUCKET).remove([photo.path]);
+      if (error) throw error;
+      await loadGallery(true);
+      notify('success', 'Usunięto zdjęcie z galerii.');
+    } catch (error) {
+      notify('error', `Nie udało się usunąć zdjęcia: ${cleanError(error)}`);
+    }
+  }
+
   async function saveSettings(event) {
     event.preventDefault();
     if (!admin || !supabase) return;
@@ -381,44 +683,183 @@ function App() {
     setSettings(prev => ({ ...prev, ...data })); setSettingsEditor(false); notify('success', 'Zapisano ustawienia projektu.');
   }
 
-  const openNewPurchase = () => setPurchaseEditor({ name: '', category: 'Inne', source_group: 'Własne', room: 'Całe mieszkanie', quantity: 1, unit: 'szt.', unit_price: 0, vendor: '', price_source: '', style: '', link: '', notes: '', include_in_budget: true, purchased: false });
+  async function saveScenario(event) {
+    event.preventDefault();
+    if (!admin || !supabase || !scenarioEditor) return;
+    const payload = {
+      name: String(scenarioEditor.name || '').trim(),
+      description: String(scenarioEditor.description || '').trim() || null,
+      updated_at: new Date().toISOString()
+    };
+    if (!payload.name) { notify('warning', 'Wpisz nazwę wariantu.'); return; }
+    setSaving(true);
+    const result = scenarioEditor.id
+      ? await supabase.from('furniture_scenarios').update(payload).eq('id', scenarioEditor.id).select().single()
+      : await supabase.from('furniture_scenarios').insert({ ...payload, sort_order: designScenarios.length }).select().single();
+    setSaving(false);
+    if (result.error) { notify('error', `Nie zapisano wariantu: ${cleanError(result.error)}`); return; }
+    setDesignScenarios(list => scenarioEditor.id ? list.map(row => row.id === scenarioEditor.id ? result.data : row) : [...list, result.data]);
+    setSelectedScenarioId(result.data.id);
+    setScenarioEditor(null);
+    notify('success', scenarioEditor.id ? 'Zapisano zmiany wariantu.' : 'Utworzono nowy wariant.');
+  }
+
+  async function deleteScenario(scenario) {
+    if (!admin || !supabase || !scenario?.id) return;
+    if (!window.confirm(`Usunąć wariant „${scenario.name}” wraz ze wszystkimi jego propozycjami?`)) return;
+    const { error } = await supabase.from('furniture_scenarios').delete().eq('id', scenario.id);
+    if (error) { notify('error', `Nie usunięto wariantu: ${cleanError(error)}`); return; }
+    const remaining = designScenarios.filter(row => row.id !== scenario.id);
+    setDesignScenarios(remaining);
+    setDesignOptions(list => list.filter(row => row.scenario_id !== scenario.id));
+    if (selectedScenarioId === scenario.id) setSelectedScenarioId(remaining[0]?.id || null);
+    notify('success', 'Usunięto wariant i jego propozycje.');
+  }
+
+  async function duplicateScenario(scenario) {
+    if (!admin || !supabase || !scenario?.id) return;
+    setSaving(true);
+    const created = await supabase.from('furniture_scenarios').insert({
+      name: `${scenario.name} — kopia`, description: scenario.description || null, sort_order: designScenarios.length, updated_at: new Date().toISOString()
+    }).select().single();
+    if (created.error) { setSaving(false); notify('error', `Nie skopiowano wariantu: ${cleanError(created.error)}`); return; }
+    const sourceOptions = designOptions.filter(item => item.scenario_id === scenario.id);
+    if (sourceOptions.length) {
+      const copies = sourceOptions.map(({ name, category, room, quantity, unit, unit_price, link, thumbnail_url, notes, sort_order }) => ({
+        scenario_id: created.data.id, name, category, room, quantity, unit, unit_price, link, thumbnail_url, notes, sort_order
+      }));
+      const copied = await supabase.from('furniture_options').insert(copies).select();
+      if (copied.error) {
+        await supabase.from('furniture_scenarios').delete().eq('id', created.data.id);
+        setSaving(false); notify('error', `Wariant utworzono, ale nie udało się skopiować pozycji: ${cleanError(copied.error)}. Wariant został wycofany.`); return;
+      }
+      setDesignOptions(list => [...list, ...(copied.data || [])]);
+    }
+    setSaving(false);
+    setDesignScenarios(list => [...list, created.data]);
+    setSelectedScenarioId(created.data.id);
+    notify('success', 'Skopiowano wariant wraz z jego propozycjami. Teraz możesz zmieniać ceny i wyposażenie niezależnie.');
+  }
+
+  async function saveDesignOption(event) {
+    event.preventDefault();
+    if (!admin || !supabase || !selectedScenarioId || !designOptionEditor) return;
+    const edit = designOptionEditor;
+    let productLink;
+    let thumbnailUrl;
+    try {
+      productLink = normalizeProductLink(edit.link);
+      thumbnailUrl = normalizeThumbnailUrl(edit.thumbnail_url);
+    } catch (error) { notify('error', error.message); return; }
+    const payload = {
+      scenario_id: selectedScenarioId, name: String(edit.name || '').trim(),
+      category: edit.category || DESIGN_CATEGORIES[0], room: edit.room || 'Salon',
+      quantity: Math.max(0, Number(edit.quantity || 0)), unit: edit.unit || 'szt.',
+      unit_price: Math.max(0, Number(edit.unit_price || 0)), link: productLink,
+      thumbnail_url: thumbnailUrl,
+      notes: String(edit.notes || '').trim() || null, updated_at: new Date().toISOString()
+    };
+    if (!payload.name) { notify('warning', 'Wpisz nazwę mebla lub dodatku.'); return; }
+    setSaving(true);
+    const result = edit.id
+      ? await supabase.from('furniture_options').update(payload).eq('id', edit.id).select().single()
+      : await supabase.from('furniture_options').insert({ ...payload, sort_order: selectedDesignOptions.length }).select().single();
+    setSaving(false);
+    if (result.error) { notify('error', `Nie zapisano propozycji: ${cleanError(result.error)}`); return; }
+    setDesignOptions(list => edit.id ? list.map(row => row.id === edit.id ? result.data : row) : [...list, result.data]);
+    setDesignOptionEditor(null);
+    notify('success', edit.id ? 'Zapisano zmiany propozycji.' : 'Dodano propozycję do wariantu.');
+  }
+
+  async function deleteDesignOption(option) {
+    if (!admin || !supabase || !option?.id) return;
+    if (!window.confirm(`Usunąć propozycję „${option.name}”?`)) return;
+    const { error } = await supabase.from('furniture_options').delete().eq('id', option.id);
+    if (error) { notify('error', `Nie usunięto propozycji: ${cleanError(error)}`); return; }
+    setDesignOptions(list => list.filter(row => row.id !== option.id));
+    notify('success', 'Usunięto propozycję.');
+  }
+
+  async function toggleDesignOptionPurchased(option, purchased) {
+    if (!admin || !supabase || !option?.id || optionPurchaseSavingId) return;
+    setOptionPurchaseSavingId(option.id);
+    const { error } = await supabase.from('furniture_options')
+      .update({ purchased: Boolean(purchased), updated_at: new Date().toISOString() })
+      .eq('id', option.id);
+    setOptionPurchaseSavingId(null);
+    if (error) {
+      notify('error', `Nie udało się zmienić statusu zakupu: ${cleanError(error)}`);
+      return;
+    }
+    setDesignOptions(list => list.map(row => row.id === option.id ? { ...row, purchased: Boolean(purchased) } : row));
+    notify('success', purchased ? 'Oznaczono jako zakupione. Pozycja została doliczona do wydatków.' : 'Cofnięto zakup. Pozycja została wyłączona z wydatków.');
+  }
+
+  const openNewScenario = () => setScenarioEditor({ name: `Wariant ${designScenarios.length + 1}`, description: '' });
+  const openNewDesignOption = () => setDesignOptionEditor({ name: '', category: DESIGN_CATEGORIES[0], room: 'Salon', quantity: 1, unit: 'szt.', unit_price: 0, link: '', thumbnail_url: '', notes: '' });
+
+  const openNewPurchase = () => setPurchaseEditor({ name: '', category: 'Inne', source_group: 'Własne', room: 'Całe mieszkanie', quantity: 1, unit: 'szt.', unit_price: 0, vendor: '', price_source: '', style: '', link: '', thumbnail_url: '', notes: '', include_in_budget: true, purchased: false });
   const openNewInventory = () => setInventoryEditor({ name: '', room: 'Salon', dimensions: '', height: 'Do ustalenia', status: 'Do kupienia', price: 0, link: '', notes: '' });
 
   return <div className="app-shell">
     <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
       <div className="brand"><div className="brand-mark"><Leaf size={21}/></div><div><b>FORESTERIA</b><small>WŁASNY KĄT ZA LASEM</small></div><button className="mobile-close" onClick={() => setMobileNav(false)} aria-label="Zamknij menu"><X/></button></div>
       <div className="sidebar-label">PRZESTRZEŃ PROJEKTU</div>
-      <nav>{NAV.map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => { setTab(name); setMobileNav(false); }}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
+      <nav>{NAV.filter(([name]) => admin || PUBLIC_TABS.includes(name)).map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => navigateTo(name)}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
       <div className="sidebar-bottom">
         <div className="public-note"><Lock size={16}/><div><b>Publiczny podgląd</b><small>Edycja tylko dla administratora</small></div></div>
-        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={16}/> Panel administratora</button>}
+        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={() => openLoginIntro()}><Lock size={16}/> Panel administratora</button>}
       </div>
     </aside>
 
     <main className="main-content">
       <header className="topbar">
         <button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Otwórz menu"><Menu/></button>
-        <div><div className="eyebrow">FORESTERIA / {settings.location || 'GDYNIA'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
+        <div><div className="eyebrow">{admin ? `FORESTERIA / ${settings.location || 'LOKAL'}` : 'FORESTERIA / PUBLICZNY PODGLĄD'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
         <div className="topbar-right"><span className={`sync-pill ${dataMode === 'remote' ? 'is-live' : ''}`}><i/>{dataMode === 'remote' ? 'Synchronizacja aktywna' : 'Podgląd danych'}</span>
-          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={() => { setLoginError(''); setProfileError(''); setLoginOpen(true); }}><Lock size={15}/> Zaloguj</button>}
+          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={() => openLoginIntro()}><Lock size={15}/> Zaloguj</button>}
           <button className="icon-btn" title="Odśwież dane" onClick={() => loadData()} disabled={dataBusy}><RefreshCw size={16} className={dataBusy ? 'spin' : ''}/></button>
         </div>
       </header>
 
-      {!supabase && <div className="alert alert-error"><AlertTriangle size={17}/> Brak konfiguracji Supabase. Wymagane są zmienne VITE_SUPABASE_URL i VITE_SUPABASE_ANON_KEY w Netlify.</div>}
+      {!supabase && <div className="alert alert-error"><AlertTriangle size={17}/> Brak konfiguracji Supabase. Wymagane są zmienne VITE_SUPABASE_URL i VITE_SUPABASE_ANON_KEY w ustawieniach Cloudflare Pages.</div>}
       {supabase && dataMode === 'local' && <div className="alert alert-warning"><AlertTriangle size={17}/><div><b>Wyświetlam kopię danych z projektu.</b><span>Nie potwierdzono odczytu tabeli shopping_items. Uruchom plik <code>supabase_setup.sql</code> w Supabase, aby aktywować zapis i synchronizację.</span></div></div>}
       {profileError && <div className="alert alert-error"><AlertTriangle size={17}/><span>Problem z sesją lub profilem administratora: {profileError}</span></div>}
       {notice && <div className={`alert alert-${notice.kind}`} role="status">{notice.kind === 'error' ? <AlertTriangle size={17}/> : <CheckCircle2 size={17}/>}<span>{notice.message}</span><button onClick={() => setNotice(null)} aria-label="Zamknij komunikat"><X size={15}/></button></div>}
 
-      {tab === 'Pulpit' && <Dashboard settings={settings} purchases={purchases} inventory={inventory} purchasedTotal={purchasedTotal} includedTotal={includedTotal} optionalTotal={optionalTotal} estimateWithReserve={estimateWithReserve} progress={progress} groupedTotals={groupedTotals} linkCount={purchases.filter(item => !!item.link).length} onNavigate={setTab} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
-      {tab === 'Pomieszczenia' && <RoomsView roomFilter={roomFilter} setRoomFilter={setRoomFilter} purchases={filteredPurchases} inventory={filteredInventory} admin={admin} onToggle={togglePurchased} onEditPurchase={setPurchaseEditor} onEditInventory={setInventoryEditor} onAddPurchase={openNewPurchase} onAddInventory={openNewInventory} onDeletePurchase={deletePurchase} onDeleteInventory={deleteInventory}/>}
+      {tab === 'Pulpit' && <Dashboard settings={settings} purchases={purchases} inventory={inventory} purchasedTotal={purchasedTotal} includedTotal={includedTotal} optionalTotal={optionalTotal} estimateWithReserve={estimateWithReserve} progress={progress} groupedTotals={groupedTotals} linkCount={purchases.filter(item => !!item.link).length} onNavigate={navigateTo} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
+      {tab === 'Pomieszczenia' && admin && <RoomsView roomFilter={roomFilter} setRoomFilter={setRoomFilter} purchases={filteredPurchases} inventory={filteredInventory} admin={admin} onToggle={togglePurchased} onEditPurchase={setPurchaseEditor} onEditInventory={setInventoryEditor} onAddPurchase={openNewPurchase} onAddInventory={openNewInventory} onDeletePurchase={deletePurchase} onDeleteInventory={deleteInventory}/>}
       {tab === 'Zakupy' && <PurchasesView items={filteredPurchases} categories={categories} categoryFilter={categoryFilter} setCategoryFilter={setCategoryFilter} purchaseFilter={purchaseFilter} setPurchaseFilter={setPurchaseFilter} search={search} setSearch={setSearch} admin={admin} onToggle={togglePurchased} onEdit={setPurchaseEditor} onAdd={openNewPurchase} onDelete={deletePurchase}/>}
-      {tab === 'Wyposażenie' && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
-      {tab === 'Inspiracje' && <Inspirations/>}
-      {tab === 'Finanse' && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
+      {tab === 'Wyposażenie' && admin && <InventoryView items={inventory} admin={admin} onEdit={setInventoryEditor} onAdd={openNewInventory} onDelete={deleteInventory}/>}
+      {tab === 'Inspiracje' && <Inspirations admin={admin} photos={galleryPhotos} loading={galleryLoading} uploading={galleryUploading} error={galleryError} onUpload={uploadGalleryFiles} onDelete={deleteGalleryPhoto} onReload={() => loadGallery()}/>}
+      {tab === 'Warianty' && admin && <FurnitureVariantsView scenarios={designScenarios} scenarioTotals={scenarioTotals} selectedScenario={selectedScenario} selectedScenarioId={selectedScenarioId} setSelectedScenarioId={setSelectedScenarioId} options={selectedDesignOptions} loading={variantsBusy} error={variantsError} search={variantSearch} setSearch={setVariantSearch} roomFilter={variantRoomFilter} setRoomFilter={setVariantRoomFilter} categoryFilter={variantCategoryFilter} setCategoryFilter={setVariantCategoryFilter} onNewScenario={openNewScenario} onEditScenario={scenario => setScenarioEditor({ ...scenario })} onDeleteScenario={deleteScenario} onDuplicateScenario={duplicateScenario} onAddOption={openNewDesignOption} onEditOption={option => setDesignOptionEditor({ ...option })} onDeleteOption={deleteDesignOption} onTogglePurchased={toggleDesignOptionPurchased} purchaseSavingId={optionPurchaseSavingId} onReload={() => loadDesignData()}/> }
+      {tab === 'Finanse' && admin && <FinanceView settings={settings} purchases={purchases} includedTotal={includedTotal} purchasedTotal={purchasedTotal} estimateWithReserve={estimateWithReserve} groupedTotals={groupedTotals} admin={admin} onEditSettings={() => setSettingsEditor(true)}/>}
 
-      <footer className="footer"><span>FORESTERIA · B.3.M.07 · GDYNIA</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
+      <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
     </main>
+
+    {introOpen && <div className="foresteria-intro-layer" role="dialog" aria-modal="true" aria-label="Intro Foresteria">
+      <style>{`
+        @keyframes foresteriaIntroAppear { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes foresteriaSkipAppear { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+        .foresteria-intro-layer { position: fixed; inset: 0; z-index: 100000; overflow: hidden; display: grid; place-items: center; background: #020704; animation: foresteriaIntroAppear .45s ease-out both; }
+        .foresteria-intro-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: radial-gradient(ellipse at center, #14251a 0%, #020704 72%); }
+        .foresteria-intro-vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 42%, rgba(0,0,0,.24) 100%), linear-gradient(180deg, rgba(0,0,0,.17), transparent 25%, transparent 76%, rgba(0,0,0,.3)); }
+        .foresteria-intro-skip { position: absolute; z-index: 3; top: max(20px, env(safe-area-inset-top)); right: max(20px, env(safe-area-inset-right)); border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 11px 17px; color: #f1dfb8; background: rgba(3,12,7,.72); font: 600 12px/1.2 system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; backdrop-filter: blur(10px); animation: foresteriaSkipAppear .55s .5s both; }
+        .foresteria-intro-skip:hover { background: rgba(43,60,39,.88); border-color: #e7c77f; }
+        .foresteria-intro-fallback { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 12px; color: #e9d29b; text-align: center; padding: 24px; font-family: Georgia, serif; }
+        .foresteria-intro-fallback strong { font-size: clamp(32px, 6vw, 64px); font-weight: 400; letter-spacing: .18em; }
+        .foresteria-intro-fallback span { font: 11px/1.5 system-ui, sans-serif; letter-spacing: .32em; text-transform: uppercase; color: #b7a16e; }
+        .foresteria-intro-fallback button { margin-top: 16px; border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 12px 20px; color: #f1dfb8; background: rgba(3,12,7,.72); cursor: pointer; }
+        @media (prefers-reduced-motion: reduce) { .foresteria-intro-layer { animation: none; } .foresteria-intro-skip { animation: none; } }
+      `}</style>
+      {!introFailed && <video ref={introVideoRef} className="foresteria-intro-video" autoPlay muted playsInline preload="auto" onEnded={finishLoginIntro} onError={() => setIntroFailed(true)}>
+        <source src="/foresteria_intro_wow_v2.mp4" type="video/mp4" />
+      </video>}
+      <div className="foresteria-intro-vignette" />
+      {introFailed && <div className="foresteria-intro-fallback"><strong>FORESTERIA</strong><span>GDYNIA · TWOJA PRZESTRZEŃ</span><button type="button" onClick={finishLoginIntro}>Przejdź do logowania</button></div>}
+      <button type="button" className="foresteria-intro-skip" onClick={finishLoginIntro}>Pomiń intro <span aria-hidden="true">→</span></button>
+    </div>}
 
     {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
       <button type="button" className="modal-x" onClick={() => { setLoginOpen(false); setLoginError(''); }} aria-label="Zamknij"><X/></button>
@@ -432,9 +873,11 @@ function App() {
       {!supabase && <div className="login-feedback bad">Brak połączenia z Supabase. Sprawdź zmienne środowiskowe w Netlify.</div>}
     </form></div>}
 
-    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving}/>}
+    {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy} onPreview={previewProduct}/> }
     {inventoryEditor && <InventoryModal item={inventoryEditor} setItem={setInventoryEditor} onSubmit={saveInventory} onClose={() => setInventoryEditor(null)} busy={saving}/>}
     {settingsEditor && <SettingsModal settings={settings} setSettings={setSettings} onSubmit={saveSettings} onClose={() => setSettingsEditor(false)} busy={saving}/>}
+    {scenarioEditor && <ScenarioModal scenario={scenarioEditor} setScenario={setScenarioEditor} onSubmit={saveScenario} onClose={() => setScenarioEditor(null)} busy={saving}/>}
+    {designOptionEditor && <DesignOptionModal item={designOptionEditor} setItem={setDesignOptionEditor} onSubmit={saveDesignOption} onClose={() => setDesignOptionEditor(null)} busy={saving} onPreview={previewProduct}/>}
   </div>;
 }
 
@@ -460,14 +903,14 @@ function Dashboard({ settings, purchases, inventory, purchasedTotal, includedTot
   const above = estimateWithReserve - budget;
   return <div className="page-content">
     <section className="hero-panel">
-      <div className="hero-copy"><span className="hero-tag">PLAN WYKOŃCZENIA / 2026–2028</span><h2>Powoli. Świadomie.<br/><i>Po swojemu.</i></h2><p>Jeden panel na zakupy, wymiary, inspiracje i koszty mieszkania. Prace własne — robocizna w planie: 0 zł.</p><div className="hero-meta"><span><MapPin size={14}/> {settings.location}</span><span><House size={14}/> {number(settings.area_m2)} m² + balkon {number(settings.balcony_area_m2)} m²</span></div></div>
+      <div className="hero-copy"><span className="hero-tag">PLAN WYKOŃCZENIA</span><h2>Powoli. Świadomie.<br/><i>Po swojemu.</i></h2><p>Jeden panel na zakupy, postępy i inspiracje. Szczegóły lokalu pozostają w strefie administratora.</p>{admin && <div className="hero-meta"><span><MapPin size={14}/> {settings.location}</span><span><House size={14}/> {number(settings.area_m2)} m² + balkon {number(settings.balcony_area_m2)} m²</span></div>}</div>
       <div className="hero-symbol"><Leaf size={104} strokeWidth={0.75}/><span>F / 02</span></div>
     </section>
     <section className="stat-grid">
-      <StatCard label="Plan zakupów · bez rezerwy" value={currency(includedTotal)} note="Na podstawie arkusza B3M07 Mid-century" icon={ShoppingBasket}/>
+      <StatCard label="Plan zakupów · bez rezerwy" value={currency(includedTotal)} note="Na podstawie aktualnej listy zakupów" icon={ShoppingBasket}/>
       <StatCard label={`Plan z rezerwą ${number(Number(settings.reserve_rate ?? 0.1) * 100)}%`} value={currency(estimateWithReserve)} note="Wartość z podsumowania arkusza" icon={Wallet}/>
       <StatCard label="Twój limit" value={currency(budget)} note={above > 0 ? `Plan przekracza limit o ${currency(above)}` : `Pozostaje ${currency(-above)}`} icon={Ruler}/>
-      <StatCard label="Pozycje zakupowe z arkusza" value={purchases.length} note={`${linkCount} linków produktowych · ${inventory.length} pozycji wymiarowych`} icon={PackageCheck}/>
+      <StatCard label="Pozycje zakupowe z arkusza" value={purchases.length} note={`${linkCount} linków produktowych${admin ? ` · ${inventory.length} pozycji wymiarowych` : ''}` } icon={PackageCheck}/>
     </section>
     <div className="dashboard-grid">
       <section className="panel budget-panel">
@@ -483,17 +926,16 @@ function Dashboard({ settings, purchases, inventory, purchasedTotal, includedTot
         <button className="text-action" onClick={() => onNavigate('Zakupy')}>Otwórz listę zakupów <ArrowUpRight size={15}/></button>
       </section>
     </div>
-    <section className="panel category-panel"><SectionHeading eyebrow="STRUKTURA WYDATKÓW" title="Koszty według kategorii z arkusza"><button className="text-action" onClick={() => onNavigate('Finanse')}>Pełne finanse <ArrowUpRight size={15}/></button></SectionHeading>
+    <section className="panel category-panel"><SectionHeading eyebrow="STRUKTURA WYDATKÓW" title="Koszty według kategorii z arkusza">{admin && <button className="text-action" onClick={() => onNavigate('Finanse')}>Pełne finanse <ArrowUpRight size={15}/></button>}</SectionHeading>
       <div className="category-bars">{groupedTotals.map(([name, value]) => <div className="category-bar-row" key={name}><span>{name}</span><div className="bar-track"><div style={{ width: `${value / Math.max(1, groupedTotals[0]?.[1] || 1) * 100}%` }}/></div><b>{currency(value)}</b></div>)}</div>
       <p className="fine-print category-footnote">W zestawieniu ujęto {purchases.filter(item => item.include_in_budget !== false).length} pozycji wliczanych do budżetu. Opcjonalne pozycje poza sumą: {currency(optionalTotal)}.</p>
     </section>
-    <SectionHeading eyebrow="STREFY MIESZKANIA" title="Projekt podzielony na pomieszczenia"/>
-    <div className="room-cards">{ROOMS.slice(0, 5).map(({ name, icon: Icon, description }) => <button className="room-tile" key={name} onClick={() => onNavigate('Pomieszczenia')}><span className="room-tile-icon"><Icon size={20}/></span><b>{name}</b><small>{description}</small><ArrowUpRight size={16}/></button>)}</div>
+    {admin && <><SectionHeading eyebrow="STREFY MIESZKANIA" title="Projekt podzielony na pomieszczenia"/><div className="room-cards">{ROOMS.slice(0, 5).map(({ name, icon: Icon, description }) => <button className="room-tile" key={name} onClick={() => onNavigate('Pomieszczenia')}><span className="room-tile-icon"><Icon size={20}/></span><b>{name}</b><small>{description}</small><ArrowUpRight size={16}/></button>)}</div></>}
   </div>;
 }
 
 function RoomsView({ roomFilter, setRoomFilter, purchases, inventory, admin, onToggle, onEditPurchase, onEditInventory, onAddPurchase, onAddInventory, onDeletePurchase, onDeleteInventory }) {
-  return <div className="page-content"><div className="intro-block"><div className="eyebrow">UKŁAD LOKALU / B.3.M.07</div><p>Wybierz strefę, aby zobaczyć przypisane zakupy i wymiary. Lokal ma 33,61 m² powierzchni użytkowej oraz balkon 4,14 m².</p></div>
+  return <div className="page-content"><div className="intro-block"><div className="eyebrow">UKŁAD LOKALU</div><p>Wybierz strefę, aby zobaczyć przypisane zakupy i szczegółowe wymiary lokalu.</p></div>
     <div className="room-select-grid">{ROOMS.map(({ name, icon: Icon, description }) => <button key={name} onClick={() => setRoomFilter(name)} className={`room-select ${roomFilter === name ? 'selected' : ''}`}><Icon size={20}/><b>{name}</b><small>{description}</small></button>)}</div>
     <SectionHeading eyebrow={`WYBRANA STREFA · ${roomFilter.toUpperCase()}`} title="Zakupy w tej strefie">{admin && <button className="primary-btn" onClick={onAddPurchase}><Plus size={15}/> Dodaj zakup</button>}</SectionHeading>
     <PurchaseRows items={purchases} admin={admin} onToggle={onToggle} onEdit={onEditPurchase} onDelete={onDeletePurchase}/>
@@ -514,6 +956,7 @@ function PurchasesView({ items, categories, categoryFilter, setCategoryFilter, p
 function PurchaseRows({ items, admin, onToggle, onEdit, onDelete }) {
   return <div className="purchase-list">{items.map(item => <article className={`purchase-row ${item.purchased ? 'purchased' : ''}`} key={item.id || item.source_key}>
     <button className={`purchase-check ${item.purchased ? 'checked' : ''}`} onClick={() => onToggle(item)} disabled={!admin} title={admin ? 'Zmień status zakupu' : 'Dostępne po zalogowaniu jako administrator'}>{item.purchased && <Check size={14}/>}</button>
+    <ProductThumbnail src={item.thumbnail_url} name={item.name}/>
     <div className="purchase-info"><div className="purchase-meta"><span>{item.category}</span>{item.include_in_budget === false && <em>Opcjonalne · poza sumą arkusza</em>}</div><b>{item.name}</b><small>{number(item.quantity)} {item.unit || 'szt.'} {item.vendor && `· ${item.vendor}`}</small>{item.notes && <details><summary>Uwagi i źródło ceny</summary><p>{item.notes}</p>{item.price_source && <p><strong>Cena:</strong> {item.price_source}</p>}</details>}</div>
     <div className="purchase-cost"><b>{currency(item.price)}</b><small>{number(item.unit_price)} zł / {item.unit || 'szt.'}</small></div>
     {item.link && <a className="product-link-btn" href={item.link} target="_blank" rel="noopener noreferrer" title="Otwórz produkt w nowej karcie"><ExternalLink size={14}/><span>Otwórz</span></a>}
@@ -535,28 +978,259 @@ function InventoryTable({ items, admin, onEdit, onDelete }) {
 function FinanceView({ settings, purchases, includedTotal, purchasedTotal, estimateWithReserve, groupedTotals, admin, onEditSettings }) {
   const budget = Number(settings.budget_limit || 50000);
   const remainder = budget - estimateWithReserve;
-  return <div className="page-content"><SectionHeading eyebrow="FINANSE / KOSZTORYS B.3.M.07" title="Budżet wykończenia">{admin && <button className="outline-btn" onClick={onEditSettings}><Pencil size={15}/> Zmień limit / rezerwę</button>}</SectionHeading>
+  return <div className="page-content"><SectionHeading eyebrow="FINANSE / KOSZTORYS {settings.project_code || 'PROJEKT'}" title="Budżet wykończenia">{admin && <button className="outline-btn" onClick={onEditSettings}><Pencil size={15}/> Zmień limit / rezerwę</button>}</SectionHeading>
     <div className="finance-summary-grid"><div className="finance-total"><span>Plan zakupów bez rezerwy</span><b>{currency(includedTotal)}</b><small>Ujęte w podsumowaniu arkusza</small></div><div className="finance-total"><span>Plan z rezerwą {number(Number(settings.reserve_rate || 0) * 100)}%</span><b>{currency(estimateWithReserve)}</b><small>Materiały, AGD, meble, dodatki i 10% buforu</small></div><div className="finance-total"><span>Zakupy oznaczone jako kupione</span><b>{currency(purchasedTotal)}</b><small>{purchases.filter(x => x.purchased).length} pozycji</small></div></div>
     <div className="budget-comparison"><div><span>Limit projektu</span><b>{currency(budget)}</b></div><div className="budget-track"><div style={{ width: `${Math.min(100, estimateWithReserve / Math.max(budget, 1) * 100)}%` }}/></div><strong className={remainder < 0 ? 'negative' : 'positive'}>{remainder < 0 ? `Przekroczenie limitu: ${currency(Math.abs(remainder))}` : `Zapas: ${currency(remainder)}`}</strong></div>
     <div className="finance-layout"><section className="panel"><div className="eyebrow">PODZIAŁ NA KATEGORIE</div><h3>Koszty z arkusza</h3><div className="finance-category-list">{groupedTotals.map(([name, value]) => <div key={name}><span>{name}</span><b>{currency(value)}</b></div>)}</div></section><section className="panel"><div className="eyebrow">ZAŁOŻENIA PROJEKTOWE</div><h3>Dane lokalu</h3><div className="assumption-list"><div><span>Powierzchnia użytkowa</span><b>{number(settings.area_m2)} m²</b></div><div><span>Balkon</span><b>{number(settings.balcony_area_m2)} m²</b></div><div><span>Założona wysokość</span><b>{number(settings.room_height_m)} m</b></div><div><span>Planowany odbiór</span><b>{settings.handover_date ? new Date(`${settings.handover_date}T12:00:00`).toLocaleDateString('pl-PL') : '—'}</b></div><div><span>Cena mieszkania</span><b>{currency(settings.apartment_price)}</b></div><div><span>Miejsce postojowe</span><b>{currency(settings.parking_price)}</b></div><div><span>Robocizna</span><b>0 zł · prace własne</b></div></div><div className="historical-note"><b>Starszy szacunek — archiwalna checklista</b><span>{currency(settings.legacy_plan)} plan zakupów przy limicie {currency(settings.legacy_budget)}. Nowszy arkusz kosztorysowy zastępuje tę kwotę jako aktualna podstawa planu.</span></div></section></div>
   </div>;
 }
 
-function Inspirations() {
-  return <div className="page-content"><SectionHeading eyebrow="MOODBOARD / KIERUNEK ARANŻACJI" title="Mid-century modern · zieleń, beż i orzech"/>
+function Inspirations({ admin, photos, loading, uploading, error, onUpload, onDelete, onReload }) {
+  const gallery = [
+    {
+      id: 'reference-empty', src: roomEmptyImage,
+      alt: 'Puste wnętrze mieszkania z czarną przeszkloną ścianką',
+      caption: 'Układ bazowy · ścianka z przeszkleniem', uploaded: false
+    },
+    {
+      id: 'reference-tv', src: roomTvImage,
+      alt: 'Wnętrze mieszkania z telewizorem na ścianie obok przeszklenia',
+      caption: 'Wariant z telewizorem · strefa dzienna', uploaded: false
+    },
+    ...(photos || [])
+  ];
+  const [activeIndex, setActiveIndex] = useState(null);
+
+  useEffect(() => {
+    if (activeIndex !== null && activeIndex >= gallery.length) setActiveIndex(null);
+  }, [activeIndex, gallery.length]);
+
+  useEffect(() => {
+    if (activeIndex === null) return undefined;
+    const onKeyDown = event => {
+      if (event.key === 'Escape') setActiveIndex(null);
+      if (event.key === 'ArrowRight') setActiveIndex(index => (index + 1) % gallery.length);
+      if (event.key === 'ArrowLeft') setActiveIndex(index => (index - 1 + gallery.length) % gallery.length);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeIndex, gallery.length]);
+
+  function handleFiles(event) {
+    const files = event.target.files;
+    if (files?.length) onUpload(files);
+    event.target.value = '';
+  }
+
+  return <div className="page-content">
+    <SectionHeading eyebrow="MOODBOARD / KIERUNEK ARANŻACJI" title="Mid-century modern · zieleń, beż i orzech"/>
     <p className="page-lead">Baza aranżacji: zieleń leśna jako akcent, beż jako tło, ciemne drewno jako główny materiał. Mosiądz i matowa czerń są detalami — bez nadmiaru chromu.</p>
-    <div className="inspiration-photos"><figure><img src="/images/foresteria-room-empty.png" alt="Puste wnętrze mieszkania z czarną przeszkloną ścianką"/><figcaption>Układ bazowy · ścianka z przeszkleniem</figcaption></figure><figure><img src="/images/foresteria-room-tv.png" alt="Wnętrze mieszkania z telewizorem na ścianie obok przeszklenia"/><figcaption>Wariant z telewizorem · strefa dzienna</figcaption></figure></div>
+
+    <section className="gallery-manager panel">
+      <div className="gallery-manager-copy">
+        <div className="eyebrow">GALERIA MIESZKANIA</div>
+        <h3>Twoje zdjęcia i inspiracje</h3>
+        <p>Dodane zdjęcia zapisują się online i będą widoczne na komputerze oraz telefonie.</p>
+      </div>
+      <div className="gallery-manager-actions">
+        {admin ? <label className={`gallery-upload-button ${uploading ? 'is-busy' : ''}`}>
+          <Images size={16}/><span>{uploading ? 'Wysyłanie zdjęć…' : 'Dodaj zdjęcia z komputera'}</span>
+          <input type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple disabled={uploading} onChange={handleFiles}/>
+        </label> : <div className="gallery-login-hint"><Lock size={15}/> Zaloguj się jako administrator, aby dodawać lub usuwać zdjęcia.</div>}
+        <button type="button" className="outline-btn" onClick={onReload} disabled={loading || uploading}><RefreshCw size={14} className={loading ? 'spin' : ''}/> Odśwież</button>
+      </div>
+      <div className="gallery-manager-foot">JPG, PNG, WEBP, GIF lub AVIF · maksymalnie 12 MB na zdjęcie.</div>
+      {error && <div className="gallery-error" role="alert">{error}</div>}
+      {loading && <div className="gallery-loading">Wczytuję galerię z internetu…</div>}
+    </section>
+
+    <div className="gallery-heading"><div><span className="eyebrow">WIZUALIZACJE I WARIANTY</span><h3>{gallery.length} zdjęć</h3></div><span>{photos?.length || 0} dodanych przez Ciebie</span></div>
+    <div className="inspiration-photos gallery-grid gallery-user-grid">
+      {gallery.map((photo, index) => <article className="gallery-photo-card" key={photo.id || photo.src}>
+        <button type="button" className="gallery-card" onClick={() => setActiveIndex(index)} aria-label={`Powiększ zdjęcie: ${photo.caption}`}>
+          <span className="gallery-image-wrap"><img src={photo.src} alt={photo.alt} loading="lazy" decoding="async"/><span className="gallery-zoom">Powiększ <ExternalLink size={13}/></span></span>
+          <span className="gallery-caption">{photo.caption}</span>
+        </button>
+        {photo.uploaded && admin && <button type="button" className="gallery-delete-button" onClick={() => onDelete(photo)}><Trash2 size={13}/> Usuń zdjęcie</button>}
+      </article>)}
+    </div>
+    {activeIndex !== null && gallery[activeIndex] && <div className="gallery-lightbox" role="dialog" aria-modal="true" aria-label="Podgląd zdjęcia" onMouseDown={event => { if (event.target === event.currentTarget) setActiveIndex(null); }}>
+      <button type="button" className="gallery-close" onClick={() => setActiveIndex(null)} aria-label="Zamknij">×</button>
+      {gallery.length > 1 && <button type="button" className="gallery-arrow gallery-prev" onClick={() => setActiveIndex(index => (index - 1 + gallery.length) % gallery.length)} aria-label="Poprzednie zdjęcie">‹</button>}
+      <figure className="gallery-viewer"><img src={gallery[activeIndex].src} alt={gallery[activeIndex].alt}/><figcaption>{gallery[activeIndex].caption}</figcaption></figure>
+      {gallery.length > 1 && <button type="button" className="gallery-arrow gallery-next" onClick={() => setActiveIndex(index => (index + 1) % gallery.length)} aria-label="Następne zdjęcie">›</button>}
+    </div>}
+
     <div className="palette-grid">{PALETTE.map(color => <article className="palette-card" key={color.hex}><div className="swatch" style={{ background: color.hex }}/><div><b>{color.name}</b><code>{color.hex}</code><span>{color.share}</span><p>{color.usage}</p></div></article>)}</div>
-    <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li>
-    </ul></div>
+    <div className="panel principles"><div className="eyebrow">ZASADY DOBORU</div><h3>60 / 30 / 10 — prosta proporcja kolorów</h3><ul><li>Beż i krem są spokojnym tłem ścian i dużych płaszczyzn.</li><li>Ciemne drewno równoważy zieleń i daje wnętrzu ciężar.</li><li>Fronty dolne kuchni: ciemna zieleń; górne: beż; blat: orzech.</li><li>AGD najlepiej ukryć za frontami lub wybrać czarne. Kremowa lodówka retro może być widocznym akcentem.</li><li>Światło ciepłe: 2700–3000 K. W łazience wymagane oprawy o odpowiedniej klasie IP.</li></ul></div>
   </div>;
 }
 
-function PurchaseModal({ item, setItem, onSubmit, onClose, busy }) {
+function FurnitureVariantsView({ scenarios, scenarioTotals, selectedScenario, selectedScenarioId, setSelectedScenarioId, options, loading, error, search, setSearch, roomFilter, setRoomFilter, categoryFilter, setCategoryFilter, onNewScenario, onEditScenario, onDeleteScenario, onDuplicateScenario, onAddOption, onEditOption, onDeleteOption, onTogglePurchased, purchaseSavingId, onReload }) {
+  const purchasedOptions = options.filter(item => item.purchased === true);
+  const total = purchasedOptions.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.unit_price || 0), 0);
+  const filtered = options.filter(item => {
+    const text = `${item.name || ''} ${item.category || ''} ${item.room || ''} ${item.notes || ''}`.toLowerCase();
+    return (!search || text.includes(search.toLowerCase()))
+      && (roomFilter === 'Wszystkie' || item.room === roomFilter)
+      && (categoryFilter === 'Wszystkie' || item.category === categoryFilter);
+  }).sort((a, b) => Number(a.purchased === true) - Number(b.purchased === true)
+    || Number(a.sort_order || 0) - Number(b.sort_order || 0)
+    || new Date(a.created_at || 0) - new Date(b.created_at || 0));
+  const totalsById = Object.fromEntries(scenarioTotals.map(item => [item.id, item]));
+  return <div className="page-content variants-page">
+    <SectionHeading eyebrow="OSOBNY ARKUSZ · POZA GŁÓWNYM BUDŻETEM" title="Meble i dodatki — warianty">
+      <button className="primary-btn" onClick={onNewScenario}><Plus size={15}/> Nowy wariant</button>
+    </SectionHeading>
+    <div className="variants-intro panel">
+      <div><div className="eyebrow">PORÓWNUJ, NIE DECYDUJ OD RAZU</div><h3>Znajdź złoty środek.</h3><p>Twórz osobne zestawy mebli i dodatków — np. ekonomiczny, optymalny i premium. Każdy wariant ma własną listę oraz własną sumę. Te kwoty nie są doliczane do głównego budżetu zakupów.</p></div>
+      <div className="variants-intro-mark"><Layers size={38}/><span>PLAN / COMPARE</span></div>
+    </div>
+    {error && <div className="variants-error" role="alert"><AlertTriangle size={15}/>{error}<button className="link-btn" onClick={onReload}>Spróbuj ponownie</button></div>}
+    {loading && <div className="variants-loading"><RefreshCw className="spin" size={16}/> Wczytuję warianty…</div>}
+    {!loading && scenarios.length === 0 && <div className="variants-empty panel"><div className="variants-empty-icon"><Layers size={26}/></div><div className="eyebrow">TWÓJ PIERWSZY ZESTAW</div><h3>Arkusz jest pusty — tak miało być.</h3><p>Utwórz pierwszy wariant, a następnie dodawaj do niego meble i dodatki. Możesz przygotować kilka niezależnych propozycji i porównać ich koszty.</p><button className="primary-btn" onClick={onNewScenario}><Plus size={15}/> Utwórz pierwszy wariant</button></div>}
+    {scenarios.length > 0 && <>
+      <div className="variants-section-heading"><div><div className="eyebrow">TWOJE ZESTAWY</div><h3>Porównanie wariantów</h3></div><span>{scenarios.length} {scenarios.length === 1 ? 'wariant' : 'warianty'}</span></div>
+      <div className="variant-scenario-grid">{scenarios.map(scenario => {
+        const summary = totalsById[scenario.id] || { total: 0, count: 0 };
+        return <button type="button" className={`variant-scenario-card ${selectedScenarioId === scenario.id ? 'selected' : ''}`} key={scenario.id} onClick={() => setSelectedScenarioId(scenario.id)}>
+          <span className="variant-card-top"><span>{scenario.name}</span>{selectedScenarioId === scenario.id && <CheckCircle2 size={16}/>}</span>
+          <strong>{currency(summary.total)}</strong>
+          <small>{summary.purchasedCount || 0} / {summary.count} zakupionych</small>
+        </button>;
+      })}</div>
+      {selectedScenario && <>
+        <div className="variant-detail-head">
+          <div><div className="eyebrow">AKTUALNIE WYBRANY ZESTAW</div><h3>{selectedScenario.name}</h3>{selectedScenario.description && <p>{selectedScenario.description}</p>}</div>
+          <div className="variant-detail-actions"><button className="outline-btn" onClick={() => onEditScenario(selectedScenario)}><Pencil size={14}/> Edytuj nazwę</button><button className="outline-btn" onClick={() => onDuplicateScenario(selectedScenario)}><Copy size={14}/> Kopiuj wariant</button><button className="icon-btn danger-icon" title="Usuń wariant" onClick={() => onDeleteScenario(selectedScenario)}><Trash2 size={15}/></button></div>
+        </div>
+        <div className="variant-total-panel"><div><span className="eyebrow">SUMA FAKTYCZNIE ZAKUPIONYCH</span><strong>{currency(total)}</strong><small>{purchasedOptions.length} z {options.length} pozycji kupionych · tylko odhaczone pozycje wchodzą do wydatków</small></div><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj mebel lub dodatek</button></div>
+        <div className="variants-filter-panel">
+          <div className="search-box"><Search size={15}/><input value={search} onChange={event => setSearch(event.target.value)} placeholder="Szukaj w tym wariancie…"/></div>
+          <div className="select-box"><House size={14}/><select value={roomFilter} onChange={event => setRoomFilter(event.target.value)}><option>Wszystkie</option>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></div>
+          <div className="select-box"><SlidersHorizontal size={14}/><select value={categoryFilter} onChange={event => setCategoryFilter(event.target.value)}><option>Wszystkie</option>{DESIGN_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></div>
+        </div>
+        {options.length === 0 ? <div className="variants-empty compact panel"><b>Ten wariant nie ma jeszcze pozycji.</b><span>Dodaj pierwszą propozycję mebla lub dodatku.</span><button className="primary-btn" onClick={onAddOption}><Plus size={15}/> Dodaj pozycję</button></div> : filtered.length === 0 ? <div className="empty-state">Brak pozycji dla wybranych filtrów.</div> : <div className="variant-option-list">{filtered.map(item => {
+          const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
+          const isPurchased = item.purchased === true;
+          return <article className={`variant-option-row ${isPurchased ? 'is-purchased' : ''}`} key={item.id}>
+            <div className="variant-option-main">
+              <label className={`variant-purchased-toggle ${isPurchased ? 'checked' : ''}`}>
+                <input type="checkbox" checked={isPurchased} disabled={purchaseSavingId === item.id || Boolean(purchaseSavingId)} onChange={event => onTogglePurchased(item, event.target.checked)} />
+                <span>{isPurchased ? 'Zakupione · doliczono do wydatków' : 'Oznacz jako zakupione'}</span>
+              </label>
+              <div className="variant-option-tags"><span>{item.room}</span><span>{item.category}</span></div><div className="variant-option-titleline"><ProductThumbnail src={item.thumbnail_url} name={item.name}/><b>{item.name}</b></div>{item.notes && <small>{item.notes}</small>}{item.link && <a className="table-link" href={item.link} target="_blank" rel="noopener noreferrer"><ExternalLink size={12}/> Otwórz produkt</a>}
+            </div>
+            <div className="variant-option-quantity"><span>Ilość</span><b>{number(item.quantity)} {item.unit || 'szt.'}</b></div>
+            <div className="variant-option-unit"><span>Cena / szt.</span><b>{currency(item.unit_price)}</b></div>
+            <div className="variant-option-total"><span>{isPurchased ? 'Wydano' : 'Wartość po zakupie'}</span><b>{currency(lineTotal)}</b></div>
+            <div className="variant-option-actions"><button className="icon-btn" title="Edytuj" onClick={() => onEditOption(item)}><Pencil size={14}/></button><button className="icon-btn danger-icon" title="Usuń" onClick={() => onDeleteOption(item)}><Trash2 size={14}/></button></div>
+          </article>;
+        })}</div>}
+        <div className="variants-bottom-note"><Lock size={13}/> Ten arkusz jest prywatny. Jego suma nie wpływa na główną listę zakupów, pulpit ani zakładkę Finanse.</div>
+      </>}
+    </>}
+  </div>;
+}
+
+function ProductThumbnail({ src, name, className = '' }) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => setFailed(false), [src]);
+  if (!src || failed) return null;
+  return <a className={`product-thumbnail ${className}`} href={src} target="_blank" rel="noopener noreferrer" aria-label={`Otwórz zdjęcie produktu: ${name || 'produkt'}`}>
+    <img src={src} alt={name || 'Miniaturka produktu'} loading="lazy" onError={() => setFailed(true)}/>
+  </a>;
+}
+
+function ProductLinkField({ value, thumbnailUrl, onChange, onImageChange, onPreview, label = 'Link do produktu' }) {
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  const lastSuccessfulLink = useRef('');
+  const checkedOnOpen = useRef(false);
+
+  const runPreview = async candidate => {
+    const link = String(candidate || value || '').trim();
+    if (!link || busy) return;
+    if (lastSuccessfulLink.current === link && thumbnailUrl) return;
+    setBusy(true);
+    setMessage('Sprawdzam zdjęcie produktu…');
+    try {
+      const result = await onPreview(link);
+      if (!result?.image_url) throw new Error('Strona sklepu nie udostępnia miniaturki produktu. Możesz wkleić inny link.');
+      onImageChange(result.image_url);
+      lastSuccessfulLink.current = link;
+      setMessage(result.title ? `Znaleziono zdjęcie: ${result.title}` : 'Znaleziono miniaturkę produktu.');
+    } catch (error) {
+      lastSuccessfulLink.current = '';
+      setMessage(error?.message || 'Nie udało się pobrać miniaturki.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!checkedOnOpen.current && value && !thumbnailUrl) {
+      checkedOnOpen.current = true;
+      void runPreview(value);
+    }
+  }, []);
+
+  const handlePaste = event => {
+    const pasted = event.clipboardData?.getData('text')?.trim();
+    if (!pasted) return;
+    event.preventDefault();
+    onChange(pasted);
+    onImageChange('');
+    lastSuccessfulLink.current = '';
+    setMessage('');
+    // Start the preview from the exact clipboard value, not stale React state.
+    void runPreview(pasted);
+  };
+
+  return <div className="product-link-field">
+    <label>{label}<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={value || ''} onChange={event => { onChange(event.target.value); onImageChange(''); lastSuccessfulLink.current = ''; setMessage(''); }} onPaste={handlePaste}/>
+      <small>Po wklejeniu linku Foresteria spróbuje automatycznie pobrać miniaturkę. Możesz też kliknąć przycisk poniżej.</small>
+    </label>
+    <button type="button" className="outline-btn product-preview-button" disabled={busy || !String(value || '').trim()} onClick={() => runPreview(value)}>
+      <Images size={14}/>{busy ? 'Pobieram miniaturkę…' : 'Pobierz miniaturkę z linku'}
+    </button>
+    {message && <div className={`product-preview-message ${thumbnailUrl ? 'success' : 'error'}`} role="status">{message}</div>}
+    {thumbnailUrl && <div className="product-preview-result"><ProductThumbnail src={thumbnailUrl} name="Podgląd produktu" className="product-thumbnail-preview"/><span>Miniaturka zostanie zapisana razem z produktem.</span><button type="button" className="link-btn" onClick={() => { onImageChange(''); lastSuccessfulLink.current = ''; setMessage('Miniaturka usunięta.'); }}>Usuń miniaturkę</button></div>}
+  </div>;
+}
+
+function ScenarioModal({ scenario, setScenario, onSubmit, onClose, busy }) {
+  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><form className="modal" onSubmit={onSubmit} onClick={event => event.stopPropagation()}>
+    <button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">PORÓWNANIE ZESTAWÓW</div><h2>{scenario.id ? 'Edytuj wariant' : 'Nowy wariant'}</h2>
+    <label>Nazwa wariantu<input autoFocus maxLength={70} value={scenario.name || ''} onChange={event => setScenario({ ...scenario, name: event.target.value })} placeholder="np. Ekonomiczny, Optymalny, Premium" required/></label>
+    <label>Opis / założenie<textarea value={scenario.description || ''} onChange={event => setScenario({ ...scenario, description: event.target.value })} placeholder="np. naturalne drewno, prostsze fronty, budżet do 12 tys. zł"/></label>
+    <button className="primary-btn full" disabled={busy}><Save size={15}/>{busy ? 'Zapisywanie…' : 'Zapisz wariant'}</button>
+  </form></div>;
+}
+
+function DesignOptionModal({ item, setItem, onSubmit, onClose, busy, onPreview }) {
+  const update = (key, value) => setItem(current => ({ ...current, [key]: value }));
+  const field = (label, key, type = 'text') => <label>{label}<input type={type} step={type === 'number' ? '0.01' : undefined} min={type === 'number' ? '0' : undefined} value={item[key] ?? ''} onChange={event => update(key, type === 'number' ? Number(event.target.value) : event.target.value)}/></label>;
+  const lineTotal = Number(item.quantity || 0) * Number(item.unit_price || 0);
+  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}><form className="modal wide-modal" onSubmit={onSubmit} onClick={event => event.stopPropagation()}>
+    <button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">MEBLE I DODATKI / PROPOZYCJA</div><h2>{item.id ? 'Edytuj propozycję' : 'Dodaj propozycję'}</h2>
+    {field('Nazwa produktu / mebla','name')}
+    <div className="form-two"><label>Pomieszczenie<select value={item.room || 'Salon'} onChange={event => update('room', event.target.value)}>{DESIGN_ROOMS.map(room => <option key={room}>{room}</option>)}</select></label><label>Kategoria<select value={item.category || DESIGN_CATEGORIES[0]} onChange={event => update('category', event.target.value)}>{DESIGN_CATEGORIES.map(category => <option key={category}>{category}</option>)}</select></label></div>
+    <div className="form-three">{field('Ilość','quantity','number')}<label>Jednostka<select value={item.unit || 'szt.'} onChange={event => update('unit', event.target.value)}>{DESIGN_UNITS.map(unit => <option key={unit}>{unit}</option>)}</select></label>{field('Cena za jednostkę (zł)','unit_price','number')}</div>
+    <ProductLinkField value={item.link || ''} thumbnailUrl={item.thumbnail_url || ''} onChange={value => update('link', value)} onImageChange={value => update('thumbnail_url', value)} onPreview={onPreview}/>
+    <label>Uwagi / materiał / kolor / alternatywa<textarea value={item.notes || ''} onChange={event => update('notes', event.target.value)} placeholder="np. fornir orzechowy, tkanina łatwoczyszcząca…"/></label>
+    <div className="modal-total"><span>Wartość tej propozycji</span><b>{currency(lineTotal)}</b></div>
+    <button className="primary-btn full" disabled={busy}><Save size={15}/>{busy ? 'Zapisywanie…' : 'Zapisz propozycję'}</button>
+  </form></div>;
+}
+
+function PurchaseModal({ item, setItem, onSubmit, onClose, busy, onLookup, lookupBusy, onPreview }) {
   const field = (label, key, type = 'text') => <label>{label}<input type={type} value={item[key] ?? ''} step={type === 'number' ? '0.01' : undefined} onChange={e => setItem({ ...item, [key]: type === 'number' ? Number(e.target.value) : e.target.value })}/></label>;
   return <div className="modal-backdrop" onClick={onClose}><form className="modal wide-modal" onSubmit={onSubmit} onClick={e => e.stopPropagation()}><button type="button" className="modal-x" onClick={onClose}><X/></button><div className="eyebrow">ZAKUPY / EDYCJA</div><h2>{item.id ? 'Edytuj pozycję' : 'Dodaj pozycję'}</h2>{field('Nazwa produktu','name')}
     <div className="form-two">{field('Kategoria','category')}{field('Pomieszczenie','room')}</div><div className="form-three">{field('Ilość','quantity','number')}{field('Jednostka','unit')}{field('Cena za jednostkę (zł)','unit_price','number')}</div>
-    <div className="form-two">{field('Sklep / dostawca','vendor')}{field('Źródło ceny','price_source')}</div><label>Link do produktu — wklej adres z przeglądarki<input type="text" inputMode="url" autoCapitalize="none" autoCorrect="off" spellCheck={false} placeholder="https://sklep.pl/produkt…" value={item.link || ''} onChange={e => setItem({ ...item, link: e.target.value })}/><small>Możesz wkleić adres z https:// albo samą domenę — https:// zostanie dodane automatycznie.</small></label>
+    <div className="form-two">{field('Sklep / dostawca','vendor')}{field('Źródło ceny','price_source')}</div>
+    <ProductLinkField label="Link do produktu — wklej adres z przeglądarki" value={item.link || ''} thumbnailUrl={item.thumbnail_url || ''} onChange={value => setItem(current => ({ ...current, link: value }))} onImageChange={value => setItem(current => ({ ...current, thumbnail_url: value }))} onPreview={onPreview}/>
+    <button type="button" className="outline-btn" style={{ width: '100%', justifyContent: 'center', margin: '2px 0 12px' }} disabled={lookupBusy || !String(item.link || '').trim()} onClick={() => onLookup(item)}><Sparkles size={15}/>{lookupBusy ? 'AI analizuje stronę produktu…' : 'Rozpoznaj produkt przez AI'}</button>
     <label>Kolor / styl / uwagi<textarea value={item.notes || ''} onChange={e => setItem({ ...item, notes: e.target.value })}/></label>
     <label className="toggle-label"><input type="checkbox" checked={item.include_in_budget !== false} onChange={e => setItem({ ...item, include_in_budget: e.target.checked })}/> Wliczaj do sumy budżetu</label>
     <label className="toggle-label"><input type="checkbox" checked={!!item.purchased} onChange={e => setItem({ ...item, purchased: e.target.checked })}/> Oznacz jako kupione</label>
