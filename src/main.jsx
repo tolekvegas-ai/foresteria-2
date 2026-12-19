@@ -113,6 +113,8 @@ function App() {
   const [profileError, setProfileError] = useState('');
   const [loginOpen, setLoginOpen] = useState(false);
   const [introOpen, setIntroOpen] = useState(false);
+  const [introFailed, setIntroFailed] = useState(false);
+  const introVideoRef = useRef(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loginError, setLoginError] = useState('');
@@ -149,17 +151,32 @@ function App() {
   const [variantCategoryFilter, setVariantCategoryFilter] = useState('Wszystkie');
   const [optionPurchaseSavingId, setOptionPurchaseSavingId] = useState(null);
 
-  const startLoginExperience = useCallback(() => {
-    setLoginError('');
+  const openLoginIntro = useCallback((message = '') => {
+    setLoginError(message);
     setProfileError('');
+    setIntroFailed(false);
     setLoginOpen(false);
     setIntroOpen(true);
+    setMobileNav(false);
   }, []);
 
-  const finishIntro = useCallback(() => {
+  const finishLoginIntro = useCallback(() => {
     setIntroOpen(false);
+    setIntroFailed(false);
     setLoginOpen(true);
   }, []);
+
+  useEffect(() => {
+    if (!introOpen) return undefined;
+    const video = introVideoRef.current;
+    if (!video) return undefined;
+    try { video.currentTime = 0; } catch { /* The browser may not have loaded metadata yet. */ }
+    const playRequest = video.play();
+    if (playRequest && typeof playRequest.catch === 'function') {
+      playRequest.catch(() => setIntroFailed(true));
+    }
+    return () => { video.pause(); };
+  }, [introOpen]);
 
   const notify = useCallback((kind, message) => {
     setNotice({ kind, message });
@@ -440,15 +457,12 @@ function App() {
 
   const navigateTo = useCallback((nextTab) => {
     if (!admin && !PUBLIC_TABS.includes(nextTab)) {
-      setProfileError('');
-      startLoginExperience();
-      setLoginError('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
-      setMobileNav(false);
+      openLoginIntro('Ta sekcja jest prywatna. Zaloguj się jako administrator, aby ją otworzyć.');
       return;
     }
     setTab(nextTab);
     setMobileNav(false);
-  }, [admin, startLoginExperience]);
+  }, [admin, openLoginIntro]);
 
   useEffect(() => {
     if (!admin && !PUBLIC_TABS.includes(tab)) setTab('Pulpit');
@@ -794,7 +808,7 @@ function App() {
       <nav>{NAV.filter(([name]) => admin || PUBLIC_TABS.includes(name)).map(([name, Icon]) => <button key={name} className={`nav-item ${tab === name ? 'active' : ''}`} onClick={() => navigateTo(name)}><Icon size={18}/><span>{name}</span>{name === 'Zakupy' && <small>{purchases.length}</small>}</button>)}</nav>
       <div className="sidebar-bottom">
         <div className="public-note"><Lock size={16}/><div><b>Publiczny podgląd</b><small>Edycja tylko dla administratora</small></div></div>
-        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={startLoginExperience}><Lock size={16}/> Panel administratora</button>}
+        {admin ? <button className="sidebar-login" onClick={logout}><LogOut size={16}/> Wyloguj ({session?.user?.email || 'admin'})</button> : <button className="sidebar-login" onClick={() => openLoginIntro()}><Lock size={16}/> Panel administratora</button>}
       </div>
     </aside>
 
@@ -803,7 +817,7 @@ function App() {
         <button className="mobile-menu" onClick={() => setMobileNav(true)} aria-label="Otwórz menu"><Menu/></button>
         <div><div className="eyebrow">{admin ? `FORESTERIA / ${settings.location || 'LOKAL'}` : 'FORESTERIA / PUBLICZNY PODGLĄD'}</div><h1>{tab === 'Pulpit' ? 'Własny kąt za lasem.' : tab}</h1></div>
         <div className="topbar-right"><span className={`sync-pill ${dataMode === 'remote' ? 'is-live' : ''}`}><i/>{dataMode === 'remote' ? 'Synchronizacja aktywna' : 'Podgląd danych'}</span>
-          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={startLoginExperience}><Lock size={15}/> Zaloguj</button>}
+          {admin ? <button className="outline-btn" onClick={logout}><LogOut size={15}/> Wyloguj</button> : <button className="outline-btn" onClick={() => openLoginIntro()}><Lock size={15}/> Zaloguj</button>}
           <button className="icon-btn" title="Odśwież dane" onClick={() => loadData()} disabled={dataBusy}><RefreshCw size={16} className={dataBusy ? 'spin' : ''}/></button>
         </div>
       </header>
@@ -824,51 +838,27 @@ function App() {
       <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
     </main>
 
-    {introOpen && <div className="cinematic-intro" role="dialog" aria-modal="true" aria-label="Intro Foresteria">
+    {introOpen && <div className="foresteria-intro-layer" role="dialog" aria-modal="true" aria-label="Intro Foresteria">
       <style>{`
-        .cinematic-intro {
-          position: fixed; inset: 0; z-index: 3000; overflow: hidden;
-          display: grid; place-items: center; background: #020604; isolation: isolate;
-          animation: foresteriaIntroFadeIn .45s ease-out both;
-        }
-        .cinematic-intro-video {
-          position: absolute; inset: 0; width: 100%; height: 100%;
-          object-fit: cover; background: #020604;
-        }
-        .cinematic-intro-vignette {
-          position: absolute; inset: 0; pointer-events: none;
-          background: radial-gradient(ellipse at center, transparent 38%, rgba(0,0,0,.24) 72%, rgba(0,0,0,.68) 115%),
-                      linear-gradient(0deg, rgba(0,0,0,.42), transparent 25%, transparent 76%, rgba(0,0,0,.22));
-        }
-        .cinematic-intro-controls {
-          position: absolute; right: clamp(18px, 4vw, 48px); bottom: clamp(18px, 4vh, 38px);
-          z-index: 2; display: flex; align-items: center; gap: 12px;
-        }
-        .cinematic-intro-skip {
-          display: inline-flex; align-items: center; gap: 9px; padding: 11px 17px;
-          border: 1px solid rgba(220, 190, 125, .55); border-radius: 999px;
-          color: #f0dfb8; background: rgba(3, 10, 7, .62); backdrop-filter: blur(12px);
-          font-family: inherit; font-size: 11px; font-weight: 500; line-height: 1.2;
-          letter-spacing: .14em; text-transform: uppercase;
-          cursor: pointer; transition: background .2s ease, border-color .2s ease, transform .2s ease;
-          box-shadow: 0 0 28px rgba(211, 166, 83, .08);
-        }
-        .cinematic-intro-skip:hover { background: rgba(36, 45, 28, .82); border-color: #d7b46b; transform: translateY(-1px); }
-        @keyframes foresteriaIntroFadeIn { from { opacity: 0; } to { opacity: 1; } }
-        @media (max-width: 640px) {
-          .cinematic-intro-video { object-fit: contain; }
-          .cinematic-intro-controls { right: 16px; bottom: 18px; }
-          .cinematic-intro-skip { padding: 10px 14px; font-size: 10px; }
-        }
-        @media (prefers-reduced-motion: reduce) { .cinematic-intro { animation: none; } }
+        @keyframes foresteriaIntroAppear { from { opacity: 0; } to { opacity: 1; } }
+        @keyframes foresteriaSkipAppear { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+        .foresteria-intro-layer { position: fixed; inset: 0; z-index: 100000; overflow: hidden; display: grid; place-items: center; background: #020704; animation: foresteriaIntroAppear .45s ease-out both; }
+        .foresteria-intro-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: radial-gradient(ellipse at center, #14251a 0%, #020704 72%); }
+        .foresteria-intro-vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 42%, rgba(0,0,0,.24) 100%), linear-gradient(180deg, rgba(0,0,0,.17), transparent 25%, transparent 76%, rgba(0,0,0,.3)); }
+        .foresteria-intro-skip { position: absolute; z-index: 3; top: max(20px, env(safe-area-inset-top)); right: max(20px, env(safe-area-inset-right)); border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 11px 17px; color: #f1dfb8; background: rgba(3,12,7,.72); font: 600 12px/1.2 system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; backdrop-filter: blur(10px); animation: foresteriaSkipAppear .55s .5s both; }
+        .foresteria-intro-skip:hover { background: rgba(43,60,39,.88); border-color: #e7c77f; }
+        .foresteria-intro-fallback { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 12px; color: #e9d29b; text-align: center; padding: 24px; font-family: Georgia, serif; }
+        .foresteria-intro-fallback strong { font-size: clamp(32px, 6vw, 64px); font-weight: 400; letter-spacing: .18em; }
+        .foresteria-intro-fallback span { font: 11px/1.5 system-ui, sans-serif; letter-spacing: .32em; text-transform: uppercase; color: #b7a16e; }
+        .foresteria-intro-fallback button { margin-top: 16px; border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 12px 20px; color: #f1dfb8; background: rgba(3,12,7,.72); cursor: pointer; }
+        @media (prefers-reduced-motion: reduce) { .foresteria-intro-layer { animation: none; } .foresteria-intro-skip { animation: none; } }
       `}</style>
-      <video className="cinematic-intro-video" autoPlay muted playsInline preload="auto" onEnded={finishIntro} onError={finishIntro}>
-        <source src="/foresteria_intro_wow_v2.webm" type="video/webm" />
-      </video>
-      <div className="cinematic-intro-vignette"/>
-      <div className="cinematic-intro-controls">
-        <button type="button" className="cinematic-intro-skip" onClick={finishIntro}>Pomiń intro <ArrowUpRight size={14}/></button>
-      </div>
+      {!introFailed && <video ref={introVideoRef} className="foresteria-intro-video" autoPlay muted playsInline preload="auto" onEnded={finishLoginIntro} onError={() => setIntroFailed(true)}>
+        <source src="/foresteria_intro_wow_v2.mp4" type="video/mp4" />
+      </video>}
+      <div className="foresteria-intro-vignette" />
+      {introFailed && <div className="foresteria-intro-fallback"><strong>FORESTERIA</strong><span>GDYNIA · TWOJA PRZESTRZEŃ</span><button type="button" onClick={finishLoginIntro}>Przejdź do logowania</button></div>}
+      <button type="button" className="foresteria-intro-skip" onClick={finishLoginIntro}>Pomiń intro <span aria-hidden="true">→</span></button>
     </div>}
 
     {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
