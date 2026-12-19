@@ -860,7 +860,6 @@ function App() {
       {introFailed && <div className="foresteria-intro-fallback"><strong>FORESTERIA</strong><span>GDYNIA · TWOJA PRZESTRZEŃ</span><button type="button" onClick={finishLoginIntro}>Przejdź do logowania</button></div>}
       <button type="button" className="foresteria-intro-skip" onClick={finishLoginIntro}>Pomiń intro <span aria-hidden="true">→</span></button>
     </div>}
-
     {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
       <button type="button" className="modal-x" onClick={() => { setLoginOpen(false); setLoginError(''); }} aria-label="Zamknij"><X/></button>
       <div className="modal-icon"><Lock size={20}/></div><div className="eyebrow">STREFA PRYWATNA</div><h2>Panel administratora</h2><p>Zaloguj się kontem utworzonym w Supabase → Authentication → Users.</p>
@@ -904,7 +903,37 @@ function Dashboard({ settings, purchases, inventory, purchasedTotal, includedTot
   return <div className="page-content">
     <section className="hero-panel">
       <div className="hero-copy"><span className="hero-tag">PLAN WYKOŃCZENIA</span><h2>Powoli. Świadomie.<br/><i>Po swojemu.</i></h2><p>Jeden panel na zakupy, postępy i inspiracje. Szczegóły lokalu pozostają w strefie administratora.</p>{admin && <div className="hero-meta"><span><MapPin size={14}/> {settings.location}</span><span><House size={14}/> {number(settings.area_m2)} m² + balkon {number(settings.balcony_area_m2)} m²</span></div>}</div>
-      <div className="hero-symbol"><Leaf size={104} strokeWidth={0.75}/><span>F / 02</span></div>
+      <div
+        className="hero-symbol hero-symbol-animated"
+        style={{
+          overflow: 'hidden',
+          opacity: 1,
+          borderColor: 'rgba(217, 201, 168, 0.62)',
+          boxShadow: '0 0 30px rgba(205, 168, 91, 0.2), inset 0 0 20px rgba(205, 168, 91, 0.08)'
+        }}
+      >
+        <video
+          className="hero-symbol-video"
+          autoPlay
+          muted
+          loop
+          playsInline
+          preload="auto"
+          poster="/foresteria_dashboard_emblem_poster.jpg"
+          aria-label="Animowany emblemat Foresteria"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            display: 'block',
+            width: '100%',
+            height: '100%',
+            objectFit: 'cover',
+            borderRadius: '50%'
+          }}
+        >
+          <source src="/foresteria_dashboard_emblem.mp4" type="video/mp4" />
+        </video>
+      </div>
     </section>
     <section className="stat-grid">
       <StatCard label="Plan zakupów · bez rezerwy" value={currency(includedTotal)} note="Na podstawie aktualnej listy zakupów" icon={ShoppingBasket}/>
