@@ -838,40 +838,254 @@ function App() {
       <footer className="footer"><span>{admin ? `FORESTERIA · ${settings.project_code || 'PROJEKT'} · ${settings.location || ''}` : 'FORESTERIA'}</span><span>Mid-century modern · Zieleń leśna · Beż · Orzech</span></footer>
     </main>
 
-    {introOpen && <div className="foresteria-intro-layer" role="dialog" aria-modal="true" aria-label="Intro Foresteria">
+    {(introOpen || loginOpen) && <div
+      className="modal-backdrop foresteria-auth-backdrop"
+      role="presentation"
+      onClick={() => { setIntroOpen(false); setLoginOpen(false); setLoginError(''); }}
+    >
       <style>{`
-        @keyframes foresteriaIntroAppear { from { opacity: 0; } to { opacity: 1; } }
-        @keyframes foresteriaSkipAppear { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
-        .foresteria-intro-layer { position: fixed; inset: 0; z-index: 100000; overflow: hidden; display: grid; place-items: center; background: #020704; animation: foresteriaIntroAppear .45s ease-out both; }
-        .foresteria-intro-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: radial-gradient(ellipse at center, #14251a 0%, #020704 72%); }
-        .foresteria-intro-vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 42%, rgba(0,0,0,.24) 100%), linear-gradient(180deg, rgba(0,0,0,.17), transparent 25%, transparent 76%, rgba(0,0,0,.3)); }
-        .foresteria-intro-skip { position: absolute; z-index: 3; top: max(20px, env(safe-area-inset-top)); right: max(20px, env(safe-area-inset-right)); border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 11px 17px; color: #f1dfb8; background: rgba(3,12,7,.72); font: 600 12px/1.2 system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; backdrop-filter: blur(10px); animation: foresteriaSkipAppear .55s .5s both; }
-        .foresteria-intro-skip:hover { background: rgba(43,60,39,.88); border-color: #e7c77f; }
-        .foresteria-intro-fallback { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; gap: 12px; color: #e9d29b; text-align: center; padding: 24px; font-family: Georgia, serif; }
-        .foresteria-intro-fallback strong { font-size: clamp(32px, 6vw, 64px); font-weight: 400; letter-spacing: .18em; }
-        .foresteria-intro-fallback span { font: 11px/1.5 system-ui, sans-serif; letter-spacing: .32em; text-transform: uppercase; color: #b7a16e; }
-        .foresteria-intro-fallback button { margin-top: 16px; border: 1px solid rgba(226,194,127,.55); border-radius: 999px; padding: 12px 20px; color: #f1dfb8; background: rgba(3,12,7,.72); cursor: pointer; }
-        @media (prefers-reduced-motion: reduce) { .foresteria-intro-layer { animation: none; } .foresteria-intro-skip { animation: none; } }
+        @keyframes foresteriaAuthCardIn {
+          from { opacity: 0; transform: translateY(10px) scale(.985); }
+          to { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        @keyframes foresteriaAuthContentIn {
+          from { opacity: 0; transform: translateY(8px); }
+          to { opacity: 1; transform: translateY(0); }
+        }
+        .foresteria-auth-backdrop {
+          z-index: 100000;
+          background: rgba(28, 35, 29, .68);
+          backdrop-filter: blur(5px);
+          -webkit-backdrop-filter: blur(5px);
+        }
+        .foresteria-auth-stage {
+          box-sizing: border-box;
+          position: relative;
+          width: min(560px, calc(100vw - 36px), calc(100dvh - 40px));
+          max-width: 560px;
+          height: auto;
+          max-height: min(560px, calc(100dvh - 32px));
+          aspect-ratio: 1 / 1;
+          padding: 0;
+          overflow: hidden;
+          border: 1px solid rgba(47, 75, 58, .14);
+          border-radius: 12px;
+          background: #f4f1e8;
+          box-shadow: 0 28px 90px rgba(20, 29, 22, .30), 0 2px 8px rgba(20, 29, 22, .08);
+          animation: foresteriaAuthCardIn .42s cubic-bezier(.2,.7,.2,1) both;
+        }
+        .foresteria-intro-content {
+          position: absolute;
+          inset: 0;
+          overflow: hidden;
+          border-radius: inherit;
+          background: #f4f1e8;
+        }
+        .foresteria-intro-square-video {
+          position: absolute;
+          inset: 0;
+          display: block;
+          width: 100%;
+          height: 100%;
+          object-fit: cover;
+          object-position: center;
+          background: #f4f1e8;
+        }
+        .foresteria-auth-close {
+          position: absolute;
+          z-index: 5;
+          top: 13px;
+          right: 13px;
+          display: grid;
+          place-items: center;
+          width: 34px;
+          height: 34px;
+          border: 1px solid rgba(47, 75, 58, .16);
+          border-radius: 50%;
+          color: #526052;
+          background: rgba(250, 249, 244, .88);
+          backdrop-filter: blur(8px);
+          cursor: pointer;
+        }
+        .foresteria-auth-close:hover { background: #fff; color: #24392d; }
+        .foresteria-intro-skip {
+          position: absolute;
+          z-index: 4;
+          right: 20px;
+          bottom: 20px;
+          padding: 10px 15px;
+          border: 1px solid rgba(47, 75, 58, .22);
+          border-radius: 5px;
+          color: #f7f4ec;
+          background: rgba(36, 57, 45, .90);
+          font: 600 10px/1.2 'DM Sans', sans-serif;
+          letter-spacing: .08em;
+          cursor: pointer;
+          box-shadow: 0 3px 14px rgba(20, 29, 22, .14);
+          transition: background .18s ease, transform .18s ease;
+        }
+        .foresteria-intro-skip:hover { background: #2f4b3a; transform: translateY(-1px); }
+        .foresteria-intro-fallback {
+          position: absolute;
+          inset: 0;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          justify-content: center;
+          gap: 12px;
+          padding: 34px;
+          color: #2f4b3a;
+          text-align: center;
+          background: #f4f1e8;
+          font-family: 'DM Sans', sans-serif;
+        }
+        .foresteria-intro-fallback img {
+          display: block;
+          width: min(72%, 300px);
+          max-height: 150px;
+          object-fit: contain;
+        }
+        .foresteria-intro-fallback p {
+          margin: 2px 0 0;
+          color: #777b70;
+          font-size: 11px;
+        }
+        .foresteria-intro-fallback button {
+          margin-top: 5px;
+          padding: 11px 18px;
+          border: 1px solid #2f4b3a;
+          border-radius: 4px;
+          color: #fff;
+          background: #2f4b3a;
+          font-size: 10px;
+          cursor: pointer;
+        }
+        .foresteria-login-stage {
+          display: flex;
+          flex-direction: column;
+          justify-content: center;
+          padding: 27px 42px 25px;
+          overflow-y: auto;
+          animation: foresteriaAuthContentIn .48s ease both;
+        }
+        .foresteria-login-brand {
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 100%;
+          height: 112px;
+          flex: 0 0 112px;
+          margin: 0 auto 7px;
+        }
+        .foresteria-login-brand img {
+          display: block;
+          width: min(300px, 76%);
+          height: 100%;
+          object-fit: contain;
+        }
+        .foresteria-login-stage .eyebrow {
+          margin: 0 0 2px;
+          color: #8d9385;
+          text-align: center;
+          font-size: 9px;
+          letter-spacing: 2px;
+        }
+        .foresteria-login-stage h2 {
+          margin: 3px 0 4px;
+          color: #292d28;
+          text-align: center;
+          font: 500 25px/1.2 'Playfair Display', Georgia, serif;
+        }
+        .foresteria-login-stage > p {
+          margin: 0 0 8px;
+          color: #777b70;
+          text-align: center;
+          font-size: 10px;
+          line-height: 1.5;
+        }
+        .foresteria-login-stage label {
+          margin: 8px 0;
+          color: #747b70;
+          font-size: 9px;
+        }
+        .foresteria-login-stage label input {
+          min-height: 37px;
+          padding: 9px 11px;
+          border-color: #d7d4c8;
+          border-radius: 4px;
+          background: #fffefa;
+          color: #30362f;
+          font-size: 11px;
+        }
+        .foresteria-login-stage label input:focus {
+          border-color: #829078;
+          outline: 2px solid rgba(130, 144, 120, .16);
+        }
+        .foresteria-login-stage .primary-btn.full {
+          min-height: 40px;
+          margin-top: 8px;
+          border-radius: 4px;
+          background: #2f4b3a;
+          border-color: #2f4b3a;
+          letter-spacing: .06em;
+          font-size: 10px;
+        }
+        .foresteria-login-stage .primary-btn.full:hover { background: #24392d; }
+        .foresteria-login-stage .link-btn {
+          margin-top: 8px;
+          color: #687760;
+          font-size: 9px;
+        }
+        .foresteria-login-stage .login-feedback { margin: 7px 0; }
+        .foresteria-login-stage .sql-help { max-height: 120px; overflow: auto; }
+        @media (max-width: 600px) {
+          .foresteria-auth-backdrop { padding: 14px; }
+          .foresteria-auth-stage {
+            width: min(430px, calc(100vw - 28px));
+            max-width: 430px;
+            aspect-ratio: auto;
+            min-height: min(540px, calc(100dvh - 28px));
+            max-height: calc(100dvh - 28px);
+          }
+          .foresteria-login-stage { padding: 22px 24px 20px; }
+          .foresteria-login-brand { height: 96px; flex-basis: 96px; }
+          .foresteria-login-stage h2 { font-size: 23px; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+          .foresteria-auth-stage, .foresteria-login-stage { animation: none; }
+          .foresteria-intro-skip { transition: none; }
+        }
       `}</style>
-      {!introFailed && <video ref={introVideoRef} className="foresteria-intro-video" autoPlay muted playsInline preload="auto" onEnded={finishLoginIntro} onError={() => setIntroFailed(true)}>
-        <source src="/foresteria_intro_wow_v2.mp4" type="video/mp4" />
-      </video>}
-      <div className="foresteria-intro-vignette" />
-      {introFailed && <div className="foresteria-intro-fallback"><strong>FORESTERIA</strong><span>GDYNIA · TWOJA PRZESTRZEŃ</span><button type="button" onClick={finishLoginIntro}>Przejdź do logowania</button></div>}
-      <button type="button" className="foresteria-intro-skip" onClick={finishLoginIntro}>Pomiń intro <span aria-hidden="true">→</span></button>
-    </div>}
-    {loginOpen && <div className="modal-backdrop" onClick={() => { setLoginOpen(false); setLoginError(''); }}><form className="modal login-modal" onSubmit={doLogin} onClick={e => e.stopPropagation()}>
-      <button type="button" className="modal-x" onClick={() => { setLoginOpen(false); setLoginError(''); }} aria-label="Zamknij"><X/></button>
-      <div className="modal-icon"><Lock size={20}/></div><div className="eyebrow">STREFA PRYWATNA</div><h2>Panel administratora</h2><p>Zaloguj się kontem utworzonym w Supabase → Authentication → Users.</p>
-      <label>E-mail<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required placeholder="adres e-mail administratora"/></label>
-      <label>Hasło<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="hasło konta Supabase"/></label>
-      {loginError && <div className={`login-feedback ${profileState === 'admin' ? 'good' : 'bad'}`}><AlertTriangle size={16}/><span>{loginError}</span></div>}
-      {(profileState === 'missing-profile' || profileState === 'not-admin') && session?.user?.email && <div className="sql-help"><b>Naprawa roli administratora</b><p>W Supabase → SQL Editor uruchom to zapytanie. Jest już wypełnione e-mailem aktualnie zalogowanego konta:</p><pre>{`insert into public.profiles (id, is_admin)\nselect id, true from auth.users\nwhere lower(email) = lower('${session.user.email.replaceAll("'", "''")}')\non conflict (id) do update set is_admin = true;`}</pre><p>Po uruchomieniu kliknij „Sprawdź uprawnienia”.</p><button type="button" className="link-btn" onClick={recheckAdminAccess} disabled={loginBusy}><RefreshCw size={14}/>{loginBusy ? 'Sprawdzanie…' : 'Sprawdź uprawnienia ponownie'}</button></div>}
-      <button className="primary-btn full" disabled={loginBusy}>{loginBusy ? 'Logowanie…' : 'Zaloguj się'}</button>
-      <button type="button" className="link-btn" onClick={resetPassword} disabled={resetBusy}><Mail size={14}/>{resetBusy ? 'Wysyłanie…' : 'Ustaw nowe hasło / resetuj hasło'}</button>
-      {!supabase && <div className="login-feedback bad">Brak połączenia z Supabase. Sprawdź zmienne środowiskowe w Netlify.</div>}
-    </form></div>}
 
+      {introOpen && <div className="modal login-modal foresteria-auth-stage foresteria-intro-stage" role="dialog" aria-modal="true" aria-label="Intro Foresteria" onClick={event => event.stopPropagation()}>
+        <button type="button" className="foresteria-auth-close" onClick={() => { setIntroOpen(false); setIntroFailed(false); setLoginError(''); }} aria-label="Zamknij intro"><X size={19}/></button>
+        {!introFailed ? <div className="foresteria-intro-content">
+          <video ref={introVideoRef} className="foresteria-intro-square-video" autoPlay muted playsInline preload="auto" poster="/foresteria_login_logo_header.png" onEnded={finishLoginIntro} onError={() => setIntroFailed(true)}>
+            <source src="/foresteria_intro_square_1x1.mp4" type="video/mp4" />
+          </video>
+          <button type="button" className="foresteria-intro-skip" onClick={finishLoginIntro}>Pomiń intro <span aria-hidden="true">→</span></button>
+        </div> : <div className="foresteria-intro-fallback">
+          <img src="/foresteria_login_logo_header.png" alt="FORESTERIA GDYNIA" />
+          <p>Nie udało się odtworzyć animacji.</p>
+          <button type="button" onClick={finishLoginIntro}>Przejdź do logowania</button>
+        </div>}
+      </div>}
+
+      {loginOpen && <form className="modal login-modal foresteria-auth-stage foresteria-login-stage" onSubmit={doLogin} onClick={event => event.stopPropagation()}>
+        <button type="button" className="foresteria-auth-close" onClick={() => { setLoginOpen(false); setLoginError(''); }} aria-label="Zamknij logowanie"><X size={19}/></button>
+        <div className="foresteria-login-brand"><img src="/foresteria_login_logo_header.png" alt="FORESTERIA GDYNIA" /></div>
+        <div className="eyebrow">STREFA PRYWATNA</div>
+        <h2>Panel administratora</h2>
+        <p>Zaloguj się do systemu Foresteria.</p>
+        <label>E-mail<input type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} required placeholder="adres e-mail administratora"/></label>
+        <label>Hasło<input type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} required placeholder="hasło konta Supabase"/></label>
+        {loginError && <div className={`login-feedback ${profileState === 'admin' ? 'good' : 'bad'}`}><AlertTriangle size={16}/><span>{loginError}</span></div>}
+        {(profileState === 'missing-profile' || profileState === 'not-admin') && session?.user?.email && <div className="sql-help"><b>Naprawa roli administratora</b><p>W Supabase → SQL Editor uruchom to zapytanie. Jest już wypełnione e-mailem aktualnie zalogowanego konta:</p><pre>{`insert into public.profiles (id, is_admin)\nselect id, true from auth.users\nwhere lower(email) = lower('${session.user.email.replaceAll("'", "''")}')\non conflict (id) do update set is_admin = true;`}</pre><p>Po uruchomieniu kliknij „Sprawdź uprawnienia”.</p><button type="button" className="link-btn" onClick={recheckAdminAccess} disabled={loginBusy}><RefreshCw size={14}/>{loginBusy ? 'Sprawdzanie…' : 'Sprawdź uprawnienia ponownie'}</button></div>}
+        <button className="primary-btn full" disabled={loginBusy}>{loginBusy ? 'Logowanie…' : 'Zaloguj się'}</button>
+        <button type="button" className="link-btn" onClick={resetPassword} disabled={resetBusy}><Mail size={14}/>{resetBusy ? 'Wysyłanie…' : 'Ustaw nowe hasło / resetuj hasło'}</button>
+        {!supabase && <div className="login-feedback bad">Brak połączenia z Supabase. Sprawdź zmienne środowiskowe w Netlify.</div>}
+      </form>}
+    </div>}
     {purchaseEditor && <PurchaseModal item={purchaseEditor} setItem={setPurchaseEditor} onSubmit={savePurchase} onClose={() => setPurchaseEditor(null)} busy={saving} onLookup={lookupProduct} lookupBusy={productLookupBusy} onPreview={previewProduct}/> }
     {inventoryEditor && <InventoryModal item={inventoryEditor} setItem={setInventoryEditor} onSubmit={saveInventory} onClose={() => setInventoryEditor(null)} busy={saving}/>}
     {settingsEditor && <SettingsModal settings={settings} setSettings={setSettings} onSubmit={saveSettings} onClose={() => setSettingsEditor(false)} busy={saving}/>}
